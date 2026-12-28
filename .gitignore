@@ -1,0 +1,7 @@
+target/
+shooter-bin
+*.ppm
+frames_*/
+__pycache__/
+hello/
+install.sh

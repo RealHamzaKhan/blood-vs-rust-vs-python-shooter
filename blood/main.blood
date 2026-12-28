@@ -1,0 +1,789 @@
+namespace shooter
+
+// Blood Shooter, Blood version. Doom-style raycaster, std only.
+// Same spec as the Python and Rust versions: same map, demo timeline, renderer.
+// Modes: bench [w h frames] | frames <dir> [count] [w h] | frame <out.ppm> [f] [w h]
+
+pub struct Game {
+    px: f64,
+    py: f64,
+    ang: f64,
+    enemies: Vec<f64>,
+    health: i64,
+    ammo: i64,
+    score: i64,
+    frame: i64,
+    flash: i64,
+    hitmark: i64,
+    hurt: i64,
+    bob: f64,
+    wp: i64,
+}
+
+pub fn map_cell(mx: i64, my: i64) -> u8 {
+    let m = "1111111111111111100000000000000110001110003300011000100000300001100010022030010110000002200001011003300000000001100300011110000110000001001033011022000100103001102000000010000110001110001110011000100000000001100010033301110110000000000000011111111111111111"
+    m.byte((my * 16 + mx).to_u64())
+}
+
+pub fn waypoint(i: i64, axis: i64) -> f64 {
+    let pts: Vec<f64> = [3.5, 2.5, 3.5, 1.5, 13.5, 1.5, 12.5, 1.5, 12.5, 7.5, 11.5, 7.5, 11.5, 6.5, 5.5, 6.5, 5.5, 7.5, 4.5, 7.5, 4.5, 10.5, 3.5, 10.5, 3.5, 11.5, 2.5, 11.5, 2.5, 12.5, 3.5, 12.5, 3.5, 14.5, 13.5, 14.5, 2.5, 14.5]
+    pts[(i * 2 + axis).to_u64()]
+}
+
+pub fn glyph(ch: u8) -> str {
+    match ch {
+        48 => "111101101101111",
+        49 => "010010010010111",
+        50 => "111001111100111",
+        51 => "111001111001111",
+        52 => "101101111001001",
+        53 => "111100111001111",
+        54 => "111100111101111",
+        55 => "111001001010010",
+        56 => "111101111101111",
+        57 => "111101111001111",
+        72 => "101101111101101",
+        80 => "111101111100100",
+        65 => "111101111101101",
+        77 => "101111111101101",
+        79 => "111101101101111",
+        83 => "111100111001111",
+        67 => "111100100100111",
+        82 => "111101111110101",
+        69 => "111100111100111",
+        58 => "000010000010000",
+        _ => "000000000000000",
+    }
+}
+
+pub fn make_textures() -> Vec<u8> {
+    let tex: Vec<u8> = std.Vec.filled(36864, 0)
+    let kind: i64 = 1
+    while kind <= 3 {
+        let y: i64 = 0
+        while y < 64 {
+            let x: i64 = 0
+            while x < 64 {
+                let r: i64 = 0
+                let g: i64 = 0
+                let b: i64 = 0
+                if kind == 1 {
+                    let row = y / 8
+                    let off = if row % 2 == 1 { 32 } else { 0 }
+                    let mortar = y % 8 == 0 || (x + off) % 32 == 0
+                    let tint = ((x + off) / 32 * 37 + row * 17) % 40
+                    let n = (x * 73 + y * 149) % 26
+                    if mortar {
+                        r = 132
+                        g = 126
+                        b = 118
+                    } else {
+                        r = 150 + tint + n
+                        g = 56 + tint / 2 + n / 2
+                        b = 44 + n / 3
+                    }
+                } else if kind == 2 {
+                    let mortar = y % 16 == 0 || x % 16 == 0
+                    let n = (x * 73 + y * 149) % 36
+                    if mortar {
+                        r = 70
+                        g = 72
+                        b = 78
+                    } else {
+                        r = 105 + n
+                        g = 108 + n
+                        b = 118 + n
+                    }
+                } else {
+                    let panel = x % 32 == 0 || y % 32 == 0
+                    let rivet = (x % 32 == 3 || x % 32 == 28) && (y % 32 == 3 || y % 32 == 28)
+                    let hazard = y >= 52 && ((x + y) / 8) % 2 == 0
+                    if hazard {
+                        r = 220
+                        g = 170
+                        b = 30
+                    } else if rivet {
+                        r = 200
+                        g = 205
+                        b = 215
+                    } else if panel {
+                        r = 52
+                        g = 58
+                        b = 66
+                    } else {
+                        let n = (x * 31 + y * 57) % 18
+                        r = 88 + n
+                        g = 98 + n
+                        b = 112 + n
+                    }
+                }
+                let i = ((kind - 1) * 4096 + y * 64 + x) * 3
+                tex[i.to_u64()] = r.to_u8()
+                tex[(i + 1).to_u64()] = g.to_u8()
+                tex[(i + 2).to_u64()] = b.to_u8()
+                x += 1
+            }
+            y += 1
+        }
+        kind += 1
+    }
+    tex
+}
+
+pub fn make_sprite() -> Vec<u8> {
+    let spr: Vec<u8> = std.Vec.filled(16384, 0)
+    let y: i64 = 0
+    while y < 64 {
+        let x: i64 = 0
+        while x < 64 {
+            let cx: f64 = std.f64.abs(x.to_f64() - 31.5)
+            let head = y >= 8 && y < 26 && cx < 11.0
+            let horn = y < 12 && cx > 9.0 && cx < 16.0 && y.to_f64() > cx - 8.0
+            let torso = y >= 26 && y < 48 && cx < (14 - (y - 26) / 6).to_f64()
+            let arm = y >= 28 && y < 46 && cx >= 14.0 && cx < 19.0
+            let leg = y >= 48 && y < 63 && cx > 3.0 && cx < 9.0
+            let eye = y >= 15 && y < 19 && cx > 3.0 && cx < 8.0
+            let mouth = y >= 21 && y < 24 && cx < 7.0 && x % 3 != 0
+            let core = y >= 32 && y < 40 && cx < 5.0
+            let r: i64 = -1
+            let g: i64 = 0
+            let b: i64 = 0
+            if eye {
+                r = 255
+                g = 40
+                b = 30
+            } else if mouth {
+                r = 240
+                g = 230
+                b = 200
+            } else if core {
+                r = 255
+                g = 140
+                b = 20
+            } else if head {
+                r = 150
+                g = 42
+                b = 44
+            } else if horn {
+                r = 210
+                g = 195
+                b = 170
+            } else if torso {
+                if (y / 4) % 2 == 1 {
+                    r = 110
+                    g = 34
+                    b = 40
+                } else {
+                    r = 128
+                    g = 40
+                    b = 46
+                }
+            } else if arm || leg {
+                r = 74
+                g = 30
+                b = 36
+            }
+            if r >= 0 {
+                let i = (y * 64 + x) * 3
+                spr[i.to_u64()] = r.to_u8()
+                spr[(i + 1).to_u64()] = g.to_u8()
+                spr[(i + 2).to_u64()] = b.to_u8()
+                spr[(12288 + y * 64 + x).to_u64()] = 1
+            }
+            x += 1
+        }
+        y += 1
+    }
+    spr
+}
+
+pub fn new_game() -> Game {
+    Game {
+        px: 2.5,
+        py: 2.5,
+        ang: 0.0,
+        enemies: [7.5, 2.5, 2.0, 0.0, 0.0, 12.5, 5.5, 2.0, 0.0, 0.0, 5.5, 8.5, 2.0, 0.0, 0.0, 13.5, 11.5, 2.0, 0.0, 0.0, 3.5, 12.5, 2.0, 0.0, 0.0, 10.5, 13.5, 2.0, 0.0, 0.0, 13.5, 2.5, 2.0, 0.0, 0.0, 1.5, 8.5, 2.0, 0.0, 0.0, 8.5, 12.5, 2.0, 0.0, 0.0, 6.5, 14.5, 2.0, 0.0, 0.0],
+        health: 100,
+        ammo: 60,
+        score: 0,
+        frame: 0,
+        flash: 0,
+        hitmark: 0,
+        hurt: 0,
+        bob: 0.0,
+        wp: 0,
+    }
+}
+
+pub fn solid(x: f64, y: f64) -> bool {
+    map_cell(x.to_i64(), y.to_i64()) != 48
+}
+
+pub fn los(g: Game, ex: f64, ey: f64) -> bool {
+    // line of sight: sample the segment, blocked by any wall cell
+    let dx: f64 = ex - g.px
+    let dy: f64 = ey - g.py
+    let steps: i64 = (std.f64.hypot(dx, dy) * 10.0).to_i64() + 1
+    let i: i64 = 1
+    while i < steps {
+        let t: f64 = i.to_f64() / steps.to_f64()
+        if solid(g.px + dx * t, g.py + dy * t) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+pub fn wrap_pi(a: f64) -> f64 {
+    let pi: f64 = 3.141592653589793
+    let r: f64 = (a + pi) % (2.0 * pi) - pi
+    if r < -pi {
+        r = r + 2.0 * pi
+    }
+    r
+}
+
+pub fn step(mut g: Game) {
+    let f = g.frame
+    let dt: f64 = 1.0 / 30.0
+    let tx = waypoint(g.wp % 19, 0)
+    let ty = waypoint(g.wp % 19, 1)
+    if std.f64.hypot(tx - g.px, ty - g.py) < 0.35 {
+        g.wp += 1
+    }
+    let want: f64 = std.f64.atan2(ty - g.py, tx - g.px)
+    let da: f64 = wrap_pi(want - g.ang)
+    let turn: f64 = da
+    if turn > 3.4 * dt {
+        turn = 3.4 * dt
+    }
+    if turn < -3.4 * dt {
+        turn = -3.4 * dt
+    }
+    g.ang += turn
+    let fwd: f64 = if std.f64.abs(da) < 0.9 { 1.0 } else { 0.35 }
+    // fast run plus a visible strafe sway, identical in all 3
+    let strafe: f64 = std.f64.sin(f.to_f64() * 0.10) * 0.85
+    let vx: f64 = (std.f64.cos(g.ang) * fwd * 3.4 - std.f64.sin(g.ang) * strafe) * dt
+    let vy: f64 = (std.f64.sin(g.ang) * fwd * 3.4 + std.f64.cos(g.ang) * strafe) * dt
+    if !solid(g.px + vx * 3.0, g.py) {
+        g.px += vx
+    }
+    if !solid(g.px, g.py + vy * 3.0) {
+        g.py += vy
+    }
+    g.bob += dt * 11.0
+    g.hurt -= 1
+    if g.hurt < 0 {
+        g.hurt = 0
+    }
+    let i: i64 = 0
+    while i < 10 {
+        g.enemies[(i * 5 + 3).to_u64()] -= 1.0
+        if g.enemies[(i * 5 + 3).to_u64()] < 0.0 {
+            g.enemies[(i * 5 + 3).to_u64()] = 0.0
+        }
+        if g.enemies[(i * 5 + 2).to_u64()] <= 0.0 {
+            g.enemies[(i * 5 + 4).to_u64()] -= 1.0
+            if g.enemies[(i * 5 + 4).to_u64()] < 0.0 {
+                g.enemies[(i * 5 + 4).to_u64()] = 0.0
+            }
+        }
+        if g.enemies[(i * 5 + 2).to_u64()] > 0.0 {
+            let ex = g.enemies[(i * 5).to_u64()]
+            let ey = g.enemies[(i * 5 + 1).to_u64()]
+            let dx: f64 = g.px - ex
+            let dy: f64 = g.py - ey
+            let d: f64 = std.f64.hypot(dx, dy)
+            if d > 1.3 {
+                let mx: f64 = dx / d * 1.05 * dt
+                let my: f64 = dy / d * 1.05 * dt
+                if !solid(ex + mx * 3.0, ey) {
+                    g.enemies[(i * 5).to_u64()] = ex + mx
+                }
+                if !solid(g.enemies[(i * 5).to_u64()], ey + my * 3.0) {
+                    g.enemies[(i * 5 + 1).to_u64()] = ey + my
+                }
+            } else if f % 24 == 0 && g.health > 10 {
+                g.health -= 3
+                g.hurt = 9
+            }
+        }
+        i += 1
+    }
+    g.flash -= 1
+    if g.flash < 0 {
+        g.flash = 0
+    }
+    g.hitmark -= 1
+    if g.hitmark < 0 {
+        g.hitmark = 0
+    }
+    if f % 34 == 17 && g.ammo > 0 {
+        let near: i64 = -1
+        let neard: f64 = 100.0
+        let i2: i64 = 0
+        while i2 < 10 {
+            if g.enemies[(i2 * 5 + 2).to_u64()] > 0.0 {
+                let dx: f64 = g.enemies[(i2 * 5).to_u64()] - g.px
+                let dy: f64 = g.enemies[(i2 * 5 + 1).to_u64()] - g.py
+                let d2: f64 = dx * dx + dy * dy
+                if d2 > 1.44 && d2 < neard && los(g, g.enemies[(i2 * 5).to_u64()], g.enemies[(i2 * 5 + 1).to_u64()]) {
+                    neard = d2
+                    near = i2
+                }
+            }
+            i2 += 1
+        }
+        if near >= 0 {
+            g.ang = std.f64.atan2(g.enemies[(near * 5 + 1).to_u64()] - g.py, g.enemies[(near * 5).to_u64()] - g.px)
+            g.ammo -= 1
+            g.flash = 4
+            let best: i64 = -1
+            let bestd: f64 = 1000000000.0
+            let i3: i64 = 0
+            while i3 < 10 {
+                if g.enemies[(i3 * 5 + 2).to_u64()] > 0.0 {
+                    let dx: f64 = g.enemies[(i3 * 5).to_u64()] - g.px
+                    let dy: f64 = g.enemies[(i3 * 5 + 1).to_u64()] - g.py
+                    let d: f64 = std.f64.hypot(dx, dy)
+                    let dda: f64 = wrap_pi(std.f64.atan2(dy, dx) - g.ang)
+                    if std.f64.abs(dda) < 0.40 && d < bestd && los(g, g.enemies[(i3 * 5).to_u64()], g.enemies[(i3 * 5 + 1).to_u64()]) {
+                        best = i3
+                        bestd = d
+                    }
+                }
+                i3 += 1
+            }
+            if best >= 0 {
+                g.enemies[(best * 5 + 2).to_u64()] -= 1.0
+                g.enemies[(best * 5 + 3).to_u64()] = 7.0
+                g.hitmark = 6
+                if g.enemies[(best * 5 + 2).to_u64()] <= 0.0 {
+                    g.score += 100
+                    g.enemies[(best * 5 + 4).to_u64()] = 20.0
+                }
+            }
+        }
+    }
+    g.frame += 1
+}
+
+pub fn rect(mut fb: Vec<u8>, w: i64, h: i64, x0: i64, y0: i64, x1: i64, y1: i64, r: u8, g: u8, b: u8) {
+    let ax = if x0 < 0 { 0 } else { x0 }
+    let ay = if y0 < 0 { 0 } else { y0 }
+    let bx = if x1 > w { w } else { x1 }
+    let by = if y1 > h { h } else { y1 }
+    let y = ay
+    while y < by {
+        let x = ax
+        while x < bx {
+            let i = (y * w + x) * 3
+            fb[i.to_u64()] = r
+            fb[(i + 1).to_u64()] = g
+            fb[(i + 2).to_u64()] = b
+            x += 1
+        }
+        y += 1
+    }
+}
+
+pub fn draw_text(mut fb: Vec<u8>, w: i64, h: i64, s: str, x0: i64, y0: i64, scale: i64, r: u8, g: u8, b: u8) {
+    let ci: u64 = 0
+    while ci < s.len() {
+        let gl = glyph(s.byte(ci))
+        let gy: i64 = 0
+        while gy < 5 {
+            let gx: i64 = 0
+            while gx < 3 {
+                if gl.byte((gy * 3 + gx).to_u64()) == 49 {
+                    rect(mut fb, w, h, x0 + ci.to_i64() * 4 * scale + gx * scale, y0 + gy * scale, x0 + ci.to_i64() * 4 * scale + (gx + 1) * scale, y0 + (gy + 1) * scale, r, g, b)
+                }
+                gx += 1
+            }
+            gy += 1
+        }
+        ci += 1
+    }
+}
+
+pub fn draw_gun(g: Game, mut fb: Vec<u8>, w: i64, h: i64) {
+    // Rifle seen from behind: barrel, muzzle brake, sight, receiver, magazine,
+    // grip, hands. Integer geometry only, identical in all 3 languages.
+    let bobx: i64 = (std.f64.sin(g.bob) * w.to_f64() * 0.010).to_i64()
+    let boby: i64 = (std.f64.abs(std.f64.cos(g.bob)) * h.to_f64() * 0.020).to_i64()
+    let kick = g.flash * h / 90
+    let cx = w / 2 + bobx
+    let base = h - h / 15 + boby + kick
+    let gw = w / 4
+    let gh = h / 2
+    let top = base - gh
+    // barrel: narrow, with a wider muzzle brake near the top
+    rect(mut fb, w, h, cx - gw / 16, top, cx + gw / 16, top + gh * 2 / 5, 26, 28, 34)
+    rect(mut fb, w, h, cx - gw / 16, top, cx - gw / 32, top + gh * 2 / 5, 128, 138, 152)
+    rect(mut fb, w, h, cx - gw / 10, top + gh / 12, cx + gw / 10, top + gh / 6, 52, 56, 66)
+    rect(mut fb, w, h, cx - gw / 10, top + gh / 12, cx + gw / 10, top + gh / 12 + 2, 128, 138, 152)
+    // front sight: centre post with two side guards
+    rect(mut fb, w, h, cx - 1, top - gh / 14, cx + 2, top, 26, 28, 34)
+    rect(mut fb, w, h, cx - gw / 9, top - gh / 18, cx - gw / 9 + 3, top + gh / 20, 26, 28, 34)
+    rect(mut fb, w, h, cx + gw / 9 - 3, top - gh / 18, cx + gw / 9, top + gh / 20, 26, 28, 34)
+    // handguard with vent holes
+    rect(mut fb, w, h, cx - gw / 7, top + gh * 2 / 5, cx + gw / 7, top + gh * 3 / 5, 40, 44, 52)
+    let vi: i64 = 0
+    while vi < 4 {
+        let vy = top + gh * 2 / 5 + 4 + vi * gh / 22
+        rect(mut fb, w, h, cx - gw / 10, vy, cx - gw / 20, vy + 3, 14, 15, 18)
+        rect(mut fb, w, h, cx + gw / 20, vy, cx + gw / 10, vy + 3, 14, 15, 18)
+        vi += 1
+    }
+    // receiver: trapezoid widening toward the camera, side shading + top ridge
+    let i: i64 = 0
+    while i < gh * 2 / 5 {
+        let half = gw / 5 + i * gw / (gh * 2)
+        let y = top + gh * 3 / 5 + i
+        rect(mut fb, w, h, cx - half, y, cx + half, y + 1, 52, 56, 66)
+        rect(mut fb, w, h, cx - half, y, cx - half + 3, y + 1, 128, 138, 152)
+        rect(mut fb, w, h, cx + half - 4, y, cx + half, y + 1, 26, 28, 34)
+        rect(mut fb, w, h, cx - 2, y, cx + 2, y + 1, 86, 94, 108)
+        i += 1
+    }
+    // magazine: angled block below-left of receiver, stepped
+    let mi: i64 = 0
+    while mi < 5 {
+        let mx = cx - gw / 6 - mi * gw / 40
+        let my = base - gh / 4 + mi * gh / 16
+        rect(mut fb, w, h, mx, my, mx + gw / 6, my + gh / 14, 34, 36, 42)
+        mi += 1
+    }
+    // grip + hands at bottom right / left
+    rect(mut fb, w, h, cx + gw / 8, base - gh / 5, cx + gw / 3, base, 58, 40, 30)
+    rect(mut fb, w, h, cx + gw / 10, base - gh / 7, cx + gw / 3 + 4, base, 196, 150, 112)
+    rect(mut fb, w, h, cx - gw / 3 - 4, base - gh / 8, cx - gw / 9, base, 186, 142, 104)
+    if g.flash > 0 {
+        // muzzle flash star at the barrel tip
+        let fy = top - gh / 16
+        let r = h / 11
+        let dy = -r
+        while dy < r {
+            let span = r - (if dy < 0 { -dy } else { dy })
+            if (dy / 3) % 2 == 0 {
+                span = span / 2
+            }
+            rect(mut fb, w, h, cx - span, fy + dy, cx + span, fy + dy + 1, 255, 196, 64)
+            dy += 1
+        }
+        rect(mut fb, w, h, cx - r / 3, fy - r / 3, cx + r / 3, fy + r / 3, 255, 244, 200)
+    }
+}
+
+pub fn draw_hud(g: Game, mut fb: Vec<u8>, w: i64, h: i64) {
+    let s = if h / 180 > 2 { h / 180 } else { 2 }
+    if g.hurt > 0 {
+        // red edge flash when an enemy hits you
+        let t = if h / 60 > 3 { h / 60 } else { 3 }
+        rect(mut fb, w, h, 0, 0, w, t, 180, 20, 20)
+        rect(mut fb, w, h, 0, h - t, w, h, 180, 20, 20)
+        rect(mut fb, w, h, 0, 0, t, h, 180, 20, 20)
+        rect(mut fb, w, h, w - t, 0, w, h, 180, 20, 20)
+    }
+    let cr: u8 = if g.hitmark > 0 { 255 } else { 235 }
+    let cg: u8 = if g.hitmark > 0 { 60 } else { 235 }
+    let cb: u8 = if g.hitmark > 0 { 40 } else { 235 }
+    rect(mut fb, w, h, w / 2 - 10, h / 2 - 1, w / 2 - 3, h / 2 + 1, cr, cg, cb)
+    rect(mut fb, w, h, w / 2 + 3, h / 2 - 1, w / 2 + 10, h / 2 + 1, cr, cg, cb)
+    rect(mut fb, w, h, w / 2 - 1, h / 2 - 10, w / 2 + 1, h / 2 - 3, cr, cg, cb)
+    rect(mut fb, w, h, w / 2 - 1, h / 2 + 3, w / 2 + 1, h / 2 + 10, cr, cg, cb)
+    rect(mut fb, w, h, 0, h - 12 * s, w, h, 16, 18, 24)
+    draw_text(mut fb, w, h, "HP", 4 * s, h - 10 * s, s, 120, 230, 120)
+    rect(mut fb, w, h, 14 * s, h - 10 * s, 14 * s + g.health * s / 2, h - 6 * s, 60, 200, 80)
+    draw_text(mut fb, w, h, "AMMO ${g.ammo}", w / 2 - 22 * s, h - 10 * s, s, 240, 210, 120)
+    draw_text(mut fb, w, h, "SCORE ${g.score}", w - 42 * s, h - 10 * s, s, 240, 240, 240)
+    let cell = if h / 90 > 3 { h / 90 } else { 3 }
+    rect(mut fb, w, h, 4, 4, 6 + 16 * cell + 2, 6 + 16 * cell + 2, 10, 10, 14)
+    let my: i64 = 0
+    while my < 16 {
+        let mx: i64 = 0
+        while mx < 16 {
+            if map_cell(mx, my) != 48 {
+                rect(mut fb, w, h, 6 + mx * cell, 6 + my * cell, 6 + (mx + 1) * cell, 6 + (my + 1) * cell, 90, 96, 110)
+            }
+            mx += 1
+        }
+        my += 1
+    }
+    let i: i64 = 0
+    while i < 10 {
+        if g.enemies[(i * 5 + 2).to_u64()] > 0.0 {
+            let ex: i64 = 6 + (g.enemies[(i * 5).to_u64()] * cell.to_f64()).to_i64()
+            let ey: i64 = 6 + (g.enemies[(i * 5 + 1).to_u64()] * cell.to_f64()).to_i64()
+            rect(mut fb, w, h, ex - 1, ey - 1, ex + 2, ey + 2, 255, 50, 40)
+        }
+        i += 1
+    }
+    let px: i64 = 6 + (g.px * cell.to_f64()).to_i64()
+    let py: i64 = 6 + (g.py * cell.to_f64()).to_i64()
+    rect(mut fb, w, h, px - 1, py - 1, px + 2, py + 2, 80, 255, 120)
+}
+
+pub fn render(g: Game, w: i64, h: i64, tex: Vec<u8>, spr: Vec<u8>) -> Vec<u8> {
+    let fb: Vec<u8> = std.Vec.filled((w * h * 3).to_u64(), 0)
+    let horizon = h / 2
+    let y: i64 = 0
+    while y < h {
+        let r: i64 = 0
+        let gg: i64 = 0
+        let b: i64 = 0
+        if y < horizon {
+            let t: f64 = y.to_f64() / horizon.to_f64()
+            r = (18.0 + 40.0 * t).to_i64()
+            gg = (20.0 + 34.0 * t).to_i64()
+            b = (34.0 + 44.0 * t).to_i64()
+        } else {
+            let t: f64 = (y - horizon).to_f64() / (h - horizon).to_f64()
+            r = (96.0 * t + 14.0).to_i64()
+            gg = (70.0 * t + 10.0).to_i64()
+            b = (48.0 * t + 8.0).to_i64()
+        }
+        let x: i64 = 0
+        while x < w {
+            let i = (y * w + x) * 3
+            fb[i.to_u64()] = r.to_u8()
+            fb[(i + 1).to_u64()] = gg.to_u8()
+            fb[(i + 2).to_u64()] = b.to_u8()
+            x += 1
+        }
+        y += 1
+    }
+    let dirx: f64 = std.f64.cos(g.ang)
+    let diry: f64 = std.f64.sin(g.ang)
+    let planex: f64 = -diry * 0.66
+    let planey: f64 = dirx * 0.66
+    let zbuf: Vec<f64> = std.Vec.filled(w.to_u64(), 1000000000.0)
+    let x: i64 = 0
+    while x < w {
+        let cam: f64 = 2.0 * x.to_f64() / w.to_f64() - 1.0
+        let rdx: f64 = dirx + planex * cam
+        let rdy: f64 = diry + planey * cam
+        let mx: i64 = g.px.to_i64()
+        let my: i64 = g.py.to_i64()
+        let ddx: f64 = if rdx != 0.0 { std.f64.abs(1.0 / rdx) } else { 1e30 }
+        let ddy: f64 = if rdy != 0.0 { std.f64.abs(1.0 / rdy) } else { 1e30 }
+        let stepx: i64 = if rdx > 0.0 { 1 } else { -1 }
+        let stepy: i64 = if rdy > 0.0 { 1 } else { -1 }
+        let sdx: f64 = if rdx < 0.0 { (g.px - mx.to_f64()) * ddx } else { (mx.to_f64() + 1.0 - g.px) * ddx }
+        let sdy: f64 = if rdy < 0.0 { (g.py - my.to_f64()) * ddy } else { (my.to_f64() + 1.0 - g.py) * ddy }
+        let side: i64 = 0
+        let cell: u8 = 49
+        let iter: i64 = 0
+        while iter < 64 {
+            if sdx < sdy {
+                sdx += ddx
+                mx += stepx
+                side = 0
+            } else {
+                sdy += ddy
+                my += stepy
+                side = 1
+            }
+            if map_cell(mx, my) != 48 {
+                cell = map_cell(mx, my)
+                iter = 64
+            } else {
+                iter += 1
+            }
+        }
+        let dist: f64 = if side == 0 { sdx - ddx } else { sdy - ddy }
+        if dist < 0.05 {
+            dist = 0.05
+        }
+        zbuf[x.to_u64()] = dist
+        let line_h: i64 = (h.to_f64() / dist).to_i64()
+        let y0 = if horizon - line_h / 2 > 0 { horizon - line_h / 2 } else { 0 }
+        let y1 = if horizon + line_h / 2 < h { horizon + line_h / 2 } else { h }
+        let wallx: f64 = if side == 0 { g.py + dist * rdy } else { g.px + dist * rdx }
+        wallx = wallx - std.f64.floor(wallx)
+        let tx: i64 = (wallx * 64.0).to_i64() % 64
+        let fog: f64 = 1.0 / (1.0 + dist * 0.16)
+        if fog < 0.12 {
+            fog = 0.12
+        }
+        let shade: f64 = fog * if side == 1 { 0.72 } else { 1.0 }
+        let tstep: f64 = 64.0 / line_h.to_f64()
+        let tpos: f64 = (y0 - horizon + line_h / 2).to_f64() * tstep
+        let yy = y0
+        while yy < y1 {
+            let ty: i64 = tpos.to_i64() % 64
+            tpos += tstep
+            let si = ((cell.to_i64() - 49) * 4096 + ty * 64 + tx) * 3
+            let di = (yy * w + x) * 3
+            fb[di.to_u64()] = (tex[si.to_u64()].to_f64() * shade).to_i64().to_u8()
+            fb[(di + 1).to_u64()] = (tex[(si + 1).to_u64()].to_f64() * shade).to_i64().to_u8()
+            fb[(di + 2).to_u64()] = (tex[(si + 2).to_u64()].to_f64() * shade).to_i64().to_u8()
+            yy += 1
+        }
+        x += 1
+    }
+    let inv_det: f64 = 1.0 / (planex * diry - dirx * planey)
+    let drawn: Vec<u8> = std.Vec.filled(10, 0)
+    let pass: i64 = 0
+    while pass < 10 {
+        let pick: i64 = -1
+        let pickd: f64 = -1.0
+        let i: i64 = 0
+        while i < 10 {
+            if drawn[i.to_u64()] == 0 && (g.enemies[(i * 5 + 2).to_u64()] > 0.0 || g.enemies[(i * 5 + 4).to_u64()] > 0.0) {
+                let dx: f64 = g.enemies[(i * 5).to_u64()] - g.px
+                let dy: f64 = g.enemies[(i * 5 + 1).to_u64()] - g.py
+                let d2: f64 = dx * dx + dy * dy
+                if d2 > pickd {
+                    pickd = d2
+                    pick = i
+                }
+            }
+            i += 1
+        }
+        if pick >= 0 {
+            drawn[pick.to_u64()] = 1
+            let rx: f64 = g.enemies[(pick * 5).to_u64()] - g.px
+            let ry: f64 = g.enemies[(pick * 5 + 1).to_u64()] - g.py
+            let tx_: f64 = inv_det * (diry * rx - dirx * ry)
+            let ty_: f64 = inv_det * (-planey * rx + planex * ry)
+            if ty_ > 0.15 {
+                let screen_x: i64 = (w.to_f64() / 2.0 * (1.0 + tx_ / ty_)).to_i64()
+                let size: i64 = (h.to_f64() / ty_).to_i64()
+                // dying enemies fall: sink down and darken over 20 frames
+                let fall = if g.enemies[(pick * 5 + 2).to_u64()] <= 0.0 { (20.0 - g.enemies[(pick * 5 + 4).to_u64()]).to_i64() * size / 40 } else { 0 }
+                let sy0 = horizon - size / 2 + size / 8 + fall
+                let y0 = if sy0 > 0 { sy0 } else { 0 }
+                let y1 = if horizon + size / 2 + size / 8 + fall < h { horizon + size / 2 + size / 8 + fall } else { h }
+                let x0 = if screen_x - size / 2 > 0 { screen_x - size / 2 } else { 0 }
+                let x1 = if screen_x + size / 2 < w { screen_x + size / 2 } else { w }
+                let fog: f64 = 1.0 / (1.0 + ty_ * 0.14)
+                if fog < 0.15 {
+                    fog = 0.15
+                }
+                if g.enemies[(pick * 5 + 2).to_u64()] <= 0.0 {
+                    fog = fog * g.enemies[(pick * 5 + 4).to_u64()] / 20.0
+                }
+                let sx0 = screen_x - size / 2
+                let xx = x0
+                while xx < x1 {
+                    if ty_ < zbuf[xx.to_u64()] {
+                        let sx: i64 = ((xx - sx0).to_f64() * 64.0 / size.to_f64()).to_i64()
+                        if sx >= 0 && sx < 64 {
+                            let yy = y0
+                            while yy < y1 {
+                                let sy: i64 = ((yy - sy0).to_f64() * 64.0 / size.to_f64()).to_i64()
+                                if sy >= 0 && sy < 64 && spr[(12288 + sy * 64 + sx).to_u64()] != 0 {
+                                    let si = (sy * 64 + sx) * 3
+                                    let di = (yy * w + xx) * 3
+                                    if g.enemies[(pick * 5 + 3).to_u64()] > 0.0 {
+                                        // hit flash: sprite blown out toward red
+                                        let hr = spr[si.to_u64()].to_i64() + 150
+                                        fb[di.to_u64()] = (if hr > 255 { 255 } else { hr }).to_u8()
+                                        fb[(di + 1).to_u64()] = spr[(si + 1).to_u64()] / 3
+                                        fb[(di + 2).to_u64()] = spr[(si + 2).to_u64()] / 3
+                                    } else {
+                                        fb[di.to_u64()] = (spr[si.to_u64()].to_f64() * fog).to_i64().to_u8()
+                                        fb[(di + 1).to_u64()] = (spr[(si + 1).to_u64()].to_f64() * fog).to_i64().to_u8()
+                                        fb[(di + 2).to_u64()] = (spr[(si + 2).to_u64()].to_f64() * fog).to_i64().to_u8()
+                                    }
+                                }
+                                yy += 1
+                            }
+                        }
+                    }
+                    xx += 1
+                }
+                if g.enemies[(pick * 5 + 2).to_u64()] <= 0.0 && g.enemies[(pick * 5 + 4).to_u64()] > 0.0 {
+                    // blood splat pool at the feet
+                    let fy = horizon + size / 2 + size / 8
+                    let fh = if size / 24 > 2 { size / 24 } else { 2 }
+                    rect(mut fb, w, h, screen_x - size / 3, fy, screen_x + size / 3, fy + fh, 140, 16, 16)
+                }
+            }
+        }
+        pass += 1
+    }
+    draw_gun(g, mut fb, w, h)
+    draw_hud(g, mut fb, w, h)
+    fb
+}
+
+pub fn write_ppm(path: str, fb: Vec<u8>, w: i64, h: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<u8> = std.bytes.of_str("P6\n$w $h\n255\n")
+    let i: u64 = 0
+    while i < fb.len() {
+        out.push(move fb[i])
+        i += 1
+    }
+    std.sys.Fs.write(path, out)?
+}
+
+pub fn arg_i64(a: Vec<str>, i: u64, d: i64) -> i64 {
+    if i < a.len() {
+        std.num.parse_i64(a[i]) ?? d
+    } else {
+        d
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let a = std.os.args()
+    let mode = if a.len() > 0 { a[0] } else { "bench" }
+    let tex = make_textures()
+    let spr = make_sprite()
+    if mode == "bench" {
+        let w = arg_i64(a, 1, 640)
+        let h = arg_i64(a, 2, 360)
+        let n = arg_i64(a, 3, 300)
+        let g = new_game()
+        let warm = render(g, w, h, tex, spr)
+        let t = std.time.Timer.start()
+        let i: i64 = 0
+        while i < n {
+            step(mut g)
+            let fb = render(g, w, h, tex, spr)
+            if fb.len() == 0 {
+                std.sys.Stdio.write_out("empty\n")?
+            }
+            i += 1
+        }
+        let ms = std.time.Timer.elapsed_ms(t).to_i64()
+        let fps100: i64 = if ms > 0 { n * 100000 / ms } else { 0 }
+        let msf100: i64 = if n > 0 { ms * 100 / n } else { 0 }
+        std.sys.Stdio.write_out("blood ${w}x$h frames=$n total_ms=$ms fps_x100=$fps100 ms_per_frame_x100=$msf100 score=${g.score} health=${g.health} ammo=${g.ammo} warm=${warm.len()}\n")?
+    } else if mode == "frames" {
+        let dir = a[1]
+        let n = arg_i64(a, 2, 150)
+        let w = arg_i64(a, 3, 640)
+        let h = arg_i64(a, 4, 360)
+        std.sys.Fs.make_dir_all(dir)?
+        let g = new_game()
+        let i: i64 = 0
+        while i < n {
+            step(mut g)
+            let fb = render(g, w, h, tex, spr)
+            let pad = if i < 10 { "000" } else if i < 100 { "00" } else if i < 1000 { "0" } else { "" }
+            write_ppm("$dir/frame_$pad${i}.ppm", fb, w, h)?
+            i += 1
+        }
+        std.sys.Stdio.write_out("wrote $n frames ${w}x$h to $dir score=${g.score}\n")?
+    } else if mode == "frame" {
+        let f = arg_i64(a, 2, 90)
+        let w = arg_i64(a, 3, 640)
+        let h = arg_i64(a, 4, 360)
+        let g = new_game()
+        let i: i64 = 0
+        while i < f {
+            step(mut g)
+            i += 1
+        }
+        let fb = render(g, w, h, tex, spr)
+        write_ppm(a[1], fb, w, h)?
+        std.sys.Stdio.write_out("wrote ${a[1]} at demo frame $f score=${g.score} health=${g.health}\n")?
+    } else {
+        std.sys.Stdio.write_out("unknown mode $mode\n")?
+    }
+}

@@ -1,0 +1,22 @@
+# Progress
+
+- Start: blood 0.0.25 verified (`~/.blood/bin/blood --version`), Python 3.12.3, clang + ffmpeg present, cargo/rustc NOT installed, 4 cores x86_64.
+- Plan: Python shooter first (sets rules), then Rust (rustup install), then Blood.
+- Python v1 render: worked attempt 1, but demo drove into wall (flat magnified texture). Fixed with waypoint route + texture noise + smaller muzzle flash (attempt 2, frames 90/210 look good: textured walls, enemy sprite visible, gun, HUD, minimap).
+- Python bench 640x360 first run: 8.61 fps (300 frames, 34.855s) but score stayed 0 (shots never aligned). Added scripted aim-snap at shot frames; final benches rerun at end on final code.
+- Rust installed via rustup minimal: rustc 1.101.0. Port written mirroring Python exactly.
+- Rust build attempt 1: SUCCESS, cargo build --release 2.14s, binary 535,304 bytes. Frame 276 score=200 health=98, identical to Python (parity proof).
+- Rust bench: 640x360 628.99 fps (1.59 ms), 1280x720 173.86 fps (5.75 ms), 300 frames.
+- Blood probe (Vec assign, math, args, timer): 5 attempts, lessons: annotate f64 literals, static std.f64.* calls, Timer.elapsed_ms(t) static, ${g.field} braces in interpolation.
+- Blood full port check attempt 1: 3 errors with clear hints. Attempt 2: check ok. Build: blood build -o shooter-bin 9.4s wall, binary 243,520 bytes.
+- Blood frame 90 byte-identical to Rust frame 90 (cmp clean). Frame 276 score=200 health=98, parity with Python+Rust.
+- Blood bench: 640x360 572.51 fps (524ms/300), 1280x720 144.71 fps (2073ms/300).
+- Final benches: Python 9.11 fps 640 / 2.25 fps 720 (single runs); Rust median 666.83 / 172.94; Blood median 559.70 / 143.47 (3 runs each, raw in RESULTS.md).
+- HUD score text was clipped at right edge; moved left in all 3, Rust+Blood rebuilt/re-benched, frames regenerated.
+- comparison.png (frame 104, enemy visible, labels) and comparison.mp4 (180 frames/language, 6s, 640x1080, labels) rendered and visually checked. Blood/Rust frame 104 byte-identical.
+- README.md, RESULTS.md, LICENSE (MIT), .gitignore, per-language READMEs done. Not pushed, not posted.
+- Polish pass v2 (Hamza feedback: video looked static): faster route 3.4 u/s + strafe sway, 10 enemies hunt 1.05 u/s, shots every 34 frames with line-of-sight aim (1.2-10 units), hit-flash tint, death fall + blood pool, hurt vignette, redesigned rifle (barrel/brake/sight/handguard/receiver/magazine/grip/hands, recoil kick, bigger bob). Identical logic all 3.
+- Python tuned first (aim through walls fixed by LOS, gun raised above HUD); Rust port 1 borrow fix; Blood port 1 type fix (u8/3). Blood lint 0 findings.
+- Parity v2: 540-frame demo score=600 health=64 ammo=47 all 3; Rust/Blood frame 256 byte-identical; Python differs only 1-2px muzzle flash (libm bob rounding).
+- Re-benchmarked v2 (300 frames): Python 6.56/1.62 fps; Rust median 539.00/130.84; Blood median 439.88/107.71 (640x360/1280x720). Lower than v1 due to 10 enemies + effects + LOS, same workload all 3. LOC 401/511/789, binaries Rust 545,080 B, Blood 250,624 B.
+- Videos: comparison.mp4 18s 640x1080 30fps stacked labels; gameplay-blood.mp4 18s 1280x720 Blood hero clip; comparison.png frame 256 lively (hit flash + muzzle). All silent, ffprobe verified, frames at 2/9/16s visually checked, movement clear. Not pushed, not posted.
