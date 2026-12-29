@@ -1,4 +1,4 @@
-# Blood Shooter: the same FPS game in Python, Rust, and Blood
+# Blood Shooter: the same FPS game in Python, Rust, Blood, and kama
 
 Blood is a new systems programming language from Anomaly, the team behind
 OpenCode. First public release: 22 December 2026. It claims memory safety
@@ -42,11 +42,20 @@ See [RESULTS.md](RESULTS.md) for exact commands and raw output.
 | Python 3.12 | 6.56 fps | 1.62 fps | 401 | n/a | n/a |
 | Rust 1.101 | 539.00 fps | 130.84 fps | 511 | 4.44s clean | 545,080 B |
 | Blood 0.0.25 | 439.88 fps | 107.71 fps | 789 | 15.8s first v2 build, 0.82s cached | 250,624 B |
+| kama 0.9.1331 | 416.22 fps | 103.98 fps | 743 | 3.29s clean | 64,112 B |
+
+The kama row is from a follow-up session on 29 December 2026, when the
+machine ran faster for everyone. In that same session Rust measured
+635.16 / 155.86 fps and Blood 548.44 / 136.92 fps, so kama ran at about
+66% of Rust speed and 76% of Blood speed, with by far the smallest
+binary. Full same-session table and raw output in RESULTS.md.
 
 Attempts to first working render (honest count, includes the fixes):
 Python 2 (demo drove into a wall, then waypoint route), Rust 1,
 Blood 2 checks for the full port after a 5-attempt API probe. Blood's
 diagnostics named the exact fix each time, including the hint text.
+kama: two probe programs, then the full port passed check on attempt 3
+and its first render was byte-identical to Rust.
 
 ## Run it
 
@@ -72,7 +81,14 @@ cd blood && blood build -o shooter-bin
 ./shooter-bin bench 640 360 300
 ```
 
-Modes in all three: `bench [w h frames]`, `frame <out.ppm> [f] [w h]`,
+kama (needs kama 0.9.1331, https://kama-lang.org):
+
+```sh
+cd kama && kama build main.kama --release -o shooter-bin
+./shooter-bin bench 640 360 300
+```
+
+Modes in all four: `bench [w h frames]`, `frame <out.ppm> [f] [w h]`,
 `frames <dir> [count] [w h]`. Convert PPM frames to video with ffmpeg.
 
 ## Honest limits

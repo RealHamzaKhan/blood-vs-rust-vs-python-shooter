@@ -20,3 +20,7 @@
 - Parity v2: 540-frame demo score=600 health=64 ammo=47 all 3; Rust/Blood frame 256 byte-identical; Python differs only 1-2px muzzle flash (libm bob rounding).
 - Re-benchmarked v2 (300 frames): Python 6.56/1.62 fps; Rust median 539.00/130.84; Blood median 439.88/107.71 (640x360/1280x720). Lower than v1 due to 10 enemies + effects + LOS, same workload all 3. LOC 401/511/789, binaries Rust 545,080 B, Blood 250,624 B.
 - Videos: comparison.mp4 18s 640x1080 30fps stacked labels; gameplay-blood.mp4 18s 1280x720 Blood hero clip; comparison.png frame 256 lively (hit flash + muzzle). All silent, ffprobe verified, frames at 2/9/16s visually checked, movement clear. Not pushed, not posted.
+- 29 Dec kama follow-up: install script read in full first (downloads from github.com/cosmic-canopy/kama, sha256 verified, ~/.kama, no sudo); kama 0.9.1331. tar ownership warnings stopped script before symlink; finished by hand.
+- kama port (kama/main.kama, 743 lines, pure kama std only, no C FFI): probes first, full port check passed attempt 3, frame 256 byte-identical to Rust/Blood, 540-frame demo score 600 health 64 ammo 47.
+- kama bench 29 Dec session, interleaved medians of 3: 416.22 fps 640x360, 103.98 fps 1280x720. Same session Rust 635.16/155.86, Blood 548.44/136.92, Python 8.66 at 640. kama about 66% of Rust, 76% of Blood, binary 64,112 B (smallest), clean build 3.29s.
+- comparison4.png made (frame 256, 4 panels, 29 Dec fps labels). Not pushed, not posted: Hamza approves first, Matthew sees results before any post.

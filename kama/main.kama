@@ -1,0 +1,743 @@
+// Blood Shooter, kama version. Doom-style raycaster, std only.
+// Same spec as the Python, Rust and Blood versions: same map, demo
+// timeline, renderer. Single thread. No C FFI: pure kama, transpiled
+// to C by the kama compiler (that is kama's normal path).
+// Modes: bench [w h frames] | frames <dir> [count] [w h] | frame <out.ppm> [f] [w h]
+import { core::println, core::eprintln, core::env::args,
+         std::collections::DynamicArray, std::collections::FixedArray,
+         std::math::sin, std::math::cos, std::math::atan2, std::math::hypot,
+         std::math::floor, std::math::abs, std::math::fmod,
+         std::fs::writeFile, std::fs::createDir,
+         std::time::monotonicNow, std::time::Instant };
+
+fn string mapStr() {
+    return "1111111111111111" + "1000000000000001" + "1000111000330001" + "1000100000300001"
+         + "1000100220300101" + "1000000220000101" + "1003300000000001" + "1003000111100001"
+         + "1000000100103301" + "1022000100103001" + "1020000000100001" + "1000111000111001"
+         + "1000100000000001" + "1000100333011101" + "1000000000000001" + "1111111111111111";
+}
+fn int32 imin(int32 a, int32 b) { if (a < b) { return a; } return b; }
+fn int32 imax(int32 a, int32 b) { if (a > b) { return a; } return b; }
+fn float64 fmax(float64 a, float64 b) { if (a > b) { return a; } return b; }
+fn float64 clampF(float64 v, float64 lo, float64 hi) {
+    if (v < lo) { return lo; }
+    if (v > hi) { return hi; }
+    return v;
+}
+fn string glyph(uint8 ch) {
+    if (ch == 48) { return "111101101101111"; }
+    if (ch == 49) { return "010010010010111"; }
+    if (ch == 50) { return "111001111100111"; }
+    if (ch == 51) { return "111001111001111"; }
+    if (ch == 52) { return "101101111001001"; }
+    if (ch == 53) { return "111100111001111"; }
+    if (ch == 54) { return "111100111101111"; }
+    if (ch == 55) { return "111001001010010"; }
+    if (ch == 56) { return "111101111101111"; }
+    if (ch == 57) { return "111101111001111"; }
+    if (ch == 72) { return "101101111101101"; }
+    if (ch == 80) { return "111101111100100"; }
+    if (ch == 65) { return "111101111101101"; }
+    if (ch == 77) { return "101111111101101"; }
+    if (ch == 79) { return "111101101101111"; }
+    if (ch == 83) { return "111100111001111"; }
+    if (ch == 67) { return "111100100100111"; }
+    if (ch == 82) { return "111101111110101"; }
+    if (ch == 69) { return "111100111100111"; }
+    if (ch == 58) { return "000010000010000"; }
+    return "000000000000000";
+}
+
+type value Game {
+    public float64 px;
+    public float64 py;
+    public float64 ang;
+    public InlineArray<float64>#(50) e; // 10 enemies x (x, y, hp, hit-flash, death-fall)
+    public int32 health;
+    public int32 ammo;
+    public int32 score;
+    public int64 frame;
+    public int32 flash;
+    public int32 hitmark;
+    public int32 hurt;
+    public float64 bob;
+    public int32 wp;
+    public InlineArray<uint8>#(256) map;
+    public ctor make() {
+        this.px = 2.5; this.py = 2.5; this.ang = 0.0;
+        this.e = [0.0; 50];
+        InlineArray<float64>#(20) start = [7.5, 2.5, 12.5, 5.5, 5.5, 8.5, 13.5, 11.5, 3.5, 12.5,
+                                           10.5, 13.5, 13.5, 2.5, 1.5, 8.5, 8.5, 12.5, 6.5, 14.5];
+        int32 i = 0;
+        while (i < 10) {
+            this.e[i * 5] = start[i * 2];
+            this.e[i * 5 + 1] = start[i * 2 + 1];
+            this.e[i * 5 + 2] = 2.0;
+            i = i + 1;
+        }
+        this.health = 100; this.ammo = 60; this.score = 0;
+        this.frame = 0; this.flash = 0; this.hitmark = 0; this.hurt = 0;
+        this.bob = 0.0; this.wp = 0;
+        this.map = [0; 256];
+        string m = mapStr();
+        int32 k = 0;
+        while (k < 256) { this.map[k] = m[cast<isize>(k)]; k = k + 1; }
+    }
+    public const fn bool solid(float64 x, float64 y) {
+        return this.map[cast<int32>(y) * 16 + cast<int32>(x)] != 48;
+    }
+    public const fn bool los(float64 ex, float64 ey) {
+        float64 dx = ex - this.px;
+        float64 dy = ey - this.py;
+        int32 steps = cast<int32>(hypot(x: dx, y: dy) * 10.0) + 1;
+        int32 i = 1;
+        while (i < steps) {
+            float64 t = cast<float64>(i) / cast<float64>(steps);
+            if (this.solid(x: this.px + dx * t, y: this.py + dy * t)) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+    public fn void step() {
+        float64 pi = 3.141592653589793;
+        int64 f = this.frame;
+        float64 dt = 1.0 / 30.0;
+        InlineArray<float64>#(38) wps = [3.5, 2.5, 3.5, 1.5, 13.5, 1.5, 12.5, 1.5, 12.5, 7.5, 11.5, 7.5,
+                                        11.5, 6.5, 5.5, 6.5, 5.5, 7.5, 4.5, 7.5, 4.5, 10.5, 3.5, 10.5,
+                                        3.5, 11.5, 2.5, 11.5, 2.5, 12.5, 3.5, 12.5, 3.5, 14.5, 13.5, 14.5,
+                                        2.5, 14.5];
+        int32 wi = (this.wp % 19) * 2;
+        float64 tx = wps[wi];
+        float64 ty = wps[wi + 1];
+        if (hypot(x: tx - this.px, y: ty - this.py) < 0.35) { this.wp = this.wp + 1; }
+        float64 want = atan2(y: ty - this.py, x: tx - this.px);
+        float64 da = fmod(x: want - this.ang + pi, y: 2.0 * pi) - pi;
+        if (da < -pi) { da = da + 2.0 * pi; }
+        this.ang = this.ang + clampF(v: da, lo: -3.4 * dt, hi: 3.4 * dt);
+        float64 fwd = 0.35;
+        if (abs(x: da) < 0.9) { fwd = 1.0; }
+        float64 strafe = sin(x: cast<float64>(f) * 0.10) * 0.85;
+        float64 vx = (cos(x: this.ang) * fwd * 3.4 - sin(x: this.ang) * strafe) * dt;
+        float64 vy = (sin(x: this.ang) * fwd * 3.4 + cos(x: this.ang) * strafe) * dt;
+        if (!this.solid(x: this.px + vx * 3.0, y: this.py)) { this.px = this.px + vx; }
+        if (!this.solid(x: this.px, y: this.py + vy * 3.0)) { this.py = this.py + vy; }
+        this.bob = this.bob + dt * 11.0;
+        this.hurt = imax(a: this.hurt - 1, b: 0);
+        int32 i = 0;
+        while (i < 10) {
+            int32 b = i * 5;
+            this.e[b + 3] = fmax(a: this.e[b + 3] - 1.0, b: 0.0);
+            if (this.e[b + 2] <= 0.0) {
+                this.e[b + 4] = fmax(a: this.e[b + 4] - 1.0, b: 0.0);
+            } else {
+                float64 ex = this.e[b];
+                float64 ey = this.e[b + 1];
+                float64 dx = this.px - ex;
+                float64 dy = this.py - ey;
+                float64 d = hypot(x: dx, y: dy);
+                if (d > 1.3) {
+                    float64 mx = dx / d * 1.05 * dt;
+                    float64 my = dy / d * 1.05 * dt;
+                    if (!this.solid(x: ex + mx * 3.0, y: ey)) { this.e[b] = this.e[b] + mx; }
+                    if (!this.solid(x: this.e[b], y: ey + my * 3.0)) { this.e[b + 1] = this.e[b + 1] + my; }
+                } else if (f % 24 == 0 && this.health > 10) {
+                    this.health = this.health - 3;
+                    this.hurt = 9;
+                }
+            }
+            i = i + 1;
+        }
+        this.flash = imax(a: this.flash - 1, b: 0);
+        this.hitmark = imax(a: this.hitmark - 1, b: 0);
+        if (f % 34 == 17 && this.ammo > 0) {
+            int32 near = -1;
+            float64 neard = 100.0;
+            i = 0;
+            while (i < 10) {
+                int32 b = i * 5;
+                if (this.e[b + 2] > 0.0) {
+                    float64 ddx = this.e[b] - this.px;
+                    float64 ddy = this.e[b + 1] - this.py;
+                    float64 d2 = ddx * ddx + ddy * ddy;
+                    if (d2 > 1.44 && d2 < neard && this.los(ex: this.e[b], ey: this.e[b + 1])) {
+                        neard = d2; near = i;
+                    }
+                }
+                i = i + 1;
+            }
+            if (near >= 0) {
+                this.ang = atan2(y: this.e[near * 5 + 1] - this.py, x: this.e[near * 5] - this.px);
+                this.ammo = this.ammo - 1;
+                this.flash = 4;
+                int32 best = -1;
+                float64 bestd = 1e9;
+                i = 0;
+                while (i < 10) {
+                    int32 b = i * 5;
+                    if (this.e[b + 2] > 0.0) {
+                        float64 dx = this.e[b] - this.px;
+                        float64 dy = this.e[b + 1] - this.py;
+                        float64 d = hypot(x: dx, y: dy);
+                        float64 dda = fmod(x: atan2(y: dy, x: dx) - this.ang + pi, y: 2.0 * pi) - pi;
+                        if (dda < -pi) { dda = dda + 2.0 * pi; }
+                        if (abs(x: dda) < 0.40 && d < bestd && this.los(ex: this.e[b], ey: this.e[b + 1])) {
+                            best = i; bestd = d;
+                        }
+                    }
+                    i = i + 1;
+                }
+                if (best >= 0) {
+                    int32 b = best * 5;
+                    this.e[b + 2] = this.e[b + 2] - 1.0;
+                    this.e[b + 3] = 7.0;
+                    this.hitmark = 6;
+                    if (this.e[b + 2] <= 0.0) {
+                        this.score = this.score + 100;
+                        this.e[b + 4] = 20.0;
+                    }
+                }
+            }
+        }
+        this.frame = this.frame + 1;
+    }
+}
+
+type resource Rend {
+    FixedArray<uint8> fb;
+    FixedArray<uint8> tex;      // 3 textures x 64x64x3, flat
+    FixedArray<uint8> sprite;   // 64x64x3
+    FixedArray<uint8> spriteA;  // 64x64 alpha
+    int32 w;
+    int32 h;
+    InlineArray<uint8>#(256) map;
+    public ctor make(int32 w, int32 h) {
+        this.w = w; this.h = h;
+        this.map = [0; 256];
+        string ms = mapStr();
+        int32 mk = 0;
+        while (mk < 256) { this.map[mk] = ms[cast<isize>(mk)]; mk = mk + 1; }
+        this.fb = FixedArray.filled(size: cast<isize>(w * h * 3), value: 0);
+        this.tex = FixedArray.filled(size: 36864, value: 0);
+        this.sprite = FixedArray.filled(size: 12288, value: 0);
+        this.spriteA = FixedArray.filled(size: 4096, value: 0);
+        // 3 procedural 64x64 wall textures: 1=brick, 2=stone, 3=metal door.
+        int32 kind = 1;
+        while (kind <= 3) {
+            int32 y = 0;
+            while (y < 64) {
+                int32 x = 0;
+                while (x < 64) {
+                    int32 r = 0; int32 g = 0; int32 b = 0;
+                    if (kind == 1) {
+                        int32 row = y / 8;
+                        int32 off = 0;
+                        if (row % 2 == 1) { off = 32; }
+                        bool mortar = y % 8 == 0 || (x + off) % 32 == 0;
+                        int32 tint = ((x + off) / 32 * 37 + row * 17) % 40;
+                        int32 n = (x * 73 + y * 149) % 26;
+                        if (mortar) { r = 132; g = 126; b = 118; }
+                        else { r = 150 + tint + n; g = 56 + tint / 2 + n / 2; b = 44 + n / 3; }
+                    } else if (kind == 2) {
+                        bool mortar = y % 16 == 0 || x % 16 == 0;
+                        int32 n = (x * 73 + y * 149) % 36;
+                        if (mortar) { r = 70; g = 72; b = 78; }
+                        else { r = 105 + n; g = 108 + n; b = 118 + n; }
+                    } else {
+                        bool panel = x % 32 == 0 || y % 32 == 0;
+                        bool rivet = (x % 32 == 3 || x % 32 == 28) && (y % 32 == 3 || y % 32 == 28);
+                        bool hazard = y >= 52 && ((x + y) / 8) % 2 == 0;
+                        if (hazard) { r = 220; g = 170; b = 30; }
+                        else if (rivet) { r = 200; g = 205; b = 215; }
+                        else if (panel) { r = 52; g = 58; b = 66; }
+                        else { int32 n = (x * 31 + y * 57) % 18; r = 88 + n; g = 98 + n; b = 112 + n; }
+                    }
+                    isize idx = cast<isize>((kind - 1) * 12288 + (y * 64 + x) * 3);
+                    this.tex[idx] = cast<uint8>(r);
+                    this.tex[idx + 1] = cast<uint8>(g);
+                    this.tex[idx + 2] = cast<uint8>(b);
+                    x = x + 1;
+                }
+                y = y + 1;
+            }
+            kind = kind + 1;
+        }
+        // Procedural 64x64 robot/demon sprite with alpha mask.
+        int32 y = 0;
+        while (y < 64) {
+            int32 x = 0;
+            while (x < 64) {
+                float64 cx = abs(x: cast<float64>(x) - 31.5);
+                bool head = y >= 8 && y < 26 && cx < 11.0;
+                bool horn = y < 12 && cx > 9.0 && cx < 16.0 && cast<float64>(y) > cx - 8.0;
+                bool torso = y >= 26 && y < 48 && cx < cast<float64>(14 - (y - 26) / 6);
+                bool arm = y >= 28 && y < 46 && cx >= 14.0 && cx < 19.0;
+                bool leg = y >= 48 && y < 63 && cx > 3.0 && cx < 9.0;
+                bool eye = y >= 15 && y < 19 && cx > 3.0 && cx < 8.0;
+                bool mouth = y >= 21 && y < 24 && cx < 7.0 && x % 3 != 0;
+                bool core = y >= 32 && y < 40 && cx < 5.0;
+                int32 r = -1; int32 g = 0; int32 b = 0;
+                if (eye) { r = 255; g = 40; b = 30; }
+                else if (mouth) { r = 240; g = 230; b = 200; }
+                else if (core) { r = 255; g = 140; b = 20; }
+                else if (head) { r = 150; g = 42; b = 44; }
+                else if (horn) { r = 210; g = 195; b = 170; }
+                else if (torso) {
+                    if ((y / 4) % 2 == 1) { r = 110; g = 34; b = 40; }
+                    else { r = 128; g = 40; b = 46; }
+                }
+                else if (arm || leg) { r = 74; g = 30; b = 36; }
+                if (r >= 0) {
+                    isize idx = cast<isize>((y * 64 + x) * 3);
+                    this.sprite[idx] = cast<uint8>(r);
+                    this.sprite[idx + 1] = cast<uint8>(g);
+                    this.sprite[idx + 2] = cast<uint8>(b);
+                    this.spriteA[cast<isize>(y * 64 + x)] = 1;
+                }
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+    ~Rend() { }
+    public fn void rect(int32 x0, int32 y0, int32 x1, int32 y1, int32 r, int32 g, int32 b) {
+        int32 ax0 = imax(a: x0, b: 0);
+        int32 ay0 = imax(a: y0, b: 0);
+        int32 ax1 = imin(a: x1, b: this.w);
+        int32 ay1 = imin(a: y1, b: this.h);
+        int32 y = ay0;
+        while (y < ay1) {
+            int32 x = ax0;
+            while (x < ax1) {
+                isize idx = cast<isize>((y * this.w + x) * 3);
+                this.fb[idx] = cast<uint8>(r);
+                this.fb[idx + 1] = cast<uint8>(g);
+                this.fb[idx + 2] = cast<uint8>(b);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+    public fn void text(string s, int32 x, int32 y, int32 scale, int32 r, int32 g, int32 b) {
+        int32 cx = x;
+        isize ci = 0;
+        while (ci < s.length()) {
+            string gl = glyph(ch: s[ci]);
+            int32 gy = 0;
+            while (gy < 5) {
+                int32 gx = 0;
+                while (gx < 3) {
+                    if (gl[cast<isize>(gy * 3 + gx)] == 49) {
+                        this.rect(x0: cx + gx * scale, y0: y + gy * scale,
+                                  x1: cx + (gx + 1) * scale, y1: y + (gy + 1) * scale,
+                                  r: r, g: g, b: b);
+                    }
+                    gx = gx + 1;
+                }
+                gy = gy + 1;
+            }
+            cx = cx + 4 * scale;
+            ci = ci + 1;
+        }
+    }
+    public fn void drawGun(const ref Game g) {
+        int32 vw = this.w;
+        int32 vh = this.h;
+        int32 bobx = cast<int32>(sin(x: g.bob) * cast<float64>(vw) * 0.010);
+        int32 boby = cast<int32>(abs(x: cos(x: g.bob)) * cast<float64>(vh) * 0.020);
+        int32 kick = g.flash * vh / 90;
+        int32 cx = vw / 2 + bobx;
+        int32 baseY = vh - vh / 15 + boby + kick;
+        int32 gw = vw / 4;
+        int32 gh = vh / 2;
+        int32 top = baseY - gh;
+        this.rect(x0: cx - gw / 16, y0: top, x1: cx + gw / 16, y1: top + gh * 2 / 5, r: 26, g: 28, b: 34);
+        this.rect(x0: cx - gw / 16, y0: top, x1: cx - gw / 32, y1: top + gh * 2 / 5, r: 128, g: 138, b: 152);
+        this.rect(x0: cx - gw / 10, y0: top + gh / 12, x1: cx + gw / 10, y1: top + gh / 6, r: 52, g: 56, b: 66);
+        this.rect(x0: cx - gw / 10, y0: top + gh / 12, x1: cx + gw / 10, y1: top + gh / 12 + 2, r: 128, g: 138, b: 152);
+        this.rect(x0: cx - 1, y0: top - gh / 14, x1: cx + 2, y1: top, r: 26, g: 28, b: 34);
+        this.rect(x0: cx - gw / 9, y0: top - gh / 18, x1: cx - gw / 9 + 3, y1: top + gh / 20, r: 26, g: 28, b: 34);
+        this.rect(x0: cx + gw / 9 - 3, y0: top - gh / 18, x1: cx + gw / 9, y1: top + gh / 20, r: 26, g: 28, b: 34);
+        this.rect(x0: cx - gw / 7, y0: top + gh * 2 / 5, x1: cx + gw / 7, y1: top + gh * 3 / 5, r: 40, g: 44, b: 52);
+        int32 i = 0;
+        while (i < 4) {
+            int32 vy = top + gh * 2 / 5 + 4 + i * gh / 22;
+            this.rect(x0: cx - gw / 10, y0: vy, x1: cx - gw / 20, y1: vy + 3, r: 14, g: 15, b: 18);
+            this.rect(x0: cx + gw / 20, y0: vy, x1: cx + gw / 10, y1: vy + 3, r: 14, g: 15, b: 18);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < gh * 2 / 5) {
+            int32 half = gw / 5 + i * gw / (gh * 2);
+            int32 y = top + gh * 3 / 5 + i;
+            this.rect(x0: cx - half, y0: y, x1: cx + half, y1: y + 1, r: 52, g: 56, b: 66);
+            this.rect(x0: cx - half, y0: y, x1: cx - half + 3, y1: y + 1, r: 128, g: 138, b: 152);
+            this.rect(x0: cx + half - 4, y0: y, x1: cx + half, y1: y + 1, r: 26, g: 28, b: 34);
+            this.rect(x0: cx - 2, y0: y, x1: cx + 2, y1: y + 1, r: 86, g: 94, b: 108);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < 5) {
+            int32 mx = cx - gw / 6 - i * gw / 40;
+            int32 my = baseY - gh / 4 + i * gh / 16;
+            this.rect(x0: mx, y0: my, x1: mx + gw / 6, y1: my + gh / 14, r: 34, g: 36, b: 42);
+            i = i + 1;
+        }
+        this.rect(x0: cx + gw / 8, y0: baseY - gh / 5, x1: cx + gw / 3, y1: baseY, r: 58, g: 40, b: 30);
+        this.rect(x0: cx + gw / 10, y0: baseY - gh / 7, x1: cx + gw / 3 + 4, y1: baseY, r: 196, g: 150, b: 112);
+        this.rect(x0: cx - gw / 3 - 4, y0: baseY - gh / 8, x1: cx - gw / 9, y1: baseY, r: 186, g: 142, b: 104);
+        if (g.flash > 0) {
+            int32 fy = top - gh / 16;
+            int32 r = vh / 11;
+            int32 dy = -r;
+            while (dy < r) {
+                int32 span = r - imax(a: dy, b: -dy);
+                if ((dy / 3) % 2 == 0) { span = span / 2; }
+                this.rect(x0: cx - span, y0: fy + dy, x1: cx + span, y1: fy + dy + 1, r: 255, g: 196, b: 64);
+                dy = dy + 1;
+            }
+            this.rect(x0: cx - r / 3, y0: fy - r / 3, x1: cx + r / 3, y1: fy + r / 3, r: 255, g: 244, b: 200);
+        }
+    }
+    public fn void drawHud(const ref Game g) {
+        int32 vw = this.w;
+        int32 vh = this.h;
+        int32 s = imax(a: vh / 180, b: 2);
+        if (g.hurt > 0) {
+            int32 t = imax(a: vh / 60, b: 3);
+            this.rect(x0: 0, y0: 0, x1: vw, y1: t, r: 180, g: 20, b: 20);
+            this.rect(x0: 0, y0: vh - t, x1: vw, y1: vh, r: 180, g: 20, b: 20);
+            this.rect(x0: 0, y0: 0, x1: t, y1: vh, r: 180, g: 20, b: 20);
+            this.rect(x0: vw - t, y0: 0, x1: vw, y1: vh, r: 180, g: 20, b: 20);
+        }
+        int32 cr = 235; int32 cg = 235; int32 cb = 235;
+        if (g.hitmark > 0) { cr = 255; cg = 60; cb = 40; }
+        this.rect(x0: vw / 2 - 10, y0: vh / 2 - 1, x1: vw / 2 - 3, y1: vh / 2 + 1, r: cr, g: cg, b: cb);
+        this.rect(x0: vw / 2 + 3, y0: vh / 2 - 1, x1: vw / 2 + 10, y1: vh / 2 + 1, r: cr, g: cg, b: cb);
+        this.rect(x0: vw / 2 - 1, y0: vh / 2 - 10, x1: vw / 2 + 1, y1: vh / 2 - 3, r: cr, g: cg, b: cb);
+        this.rect(x0: vw / 2 - 1, y0: vh / 2 + 3, x1: vw / 2 + 1, y1: vh / 2 + 10, r: cr, g: cg, b: cb);
+        this.rect(x0: 0, y0: vh - 12 * s, x1: vw, y1: vh, r: 16, g: 18, b: 24);
+        this.text(s: "HP", x: 4 * s, y: vh - 10 * s, scale: s, r: 120, g: 230, b: 120);
+        this.rect(x0: 14 * s, y0: vh - 10 * s, x1: 14 * s + g.health * s / 2, y1: vh - 6 * s, r: 60, g: 200, b: 80);
+        int32 ammo = g.ammo;
+        this.text(s: "AMMO ${ammo}", x: vw / 2 - 22 * s, y: vh - 10 * s, scale: s, r: 240, g: 210, b: 120);
+        int32 score = g.score;
+        this.text(s: "SCORE ${score}", x: vw - 42 * s, y: vh - 10 * s, scale: s, r: 240, g: 240, b: 240);
+        int32 cell = imax(a: vh / 90, b: 3);
+        int32 ox = 6;
+        int32 oy = 6;
+        this.rect(x0: ox - 2, y0: oy - 2, x1: ox + 16 * cell + 2, y1: oy + 16 * cell + 2, r: 10, g: 10, b: 14);
+        int32 my = 0;
+        while (my < 16) {
+            int32 mx = 0;
+            while (mx < 16) {
+                if (this.map[my * 16 + mx] != 48) {
+                    this.rect(x0: ox + mx * cell, y0: oy + my * cell,
+                              x1: ox + (mx + 1) * cell, y1: oy + (my + 1) * cell, r: 90, g: 96, b: 110);
+                }
+                mx = mx + 1;
+            }
+            my = my + 1;
+        }
+        int32 i = 0;
+        while (i < 10) {
+            int32 b = i * 5;
+            if (g.e[b + 2] > 0.0) {
+                int32 ex = ox + cast<int32>(g.e[b] * cast<float64>(cell));
+                int32 ey = oy + cast<int32>(g.e[b + 1] * cast<float64>(cell));
+                this.rect(x0: ex - 1, y0: ey - 1, x1: ex + 2, y1: ey + 2, r: 255, g: 50, b: 40);
+            }
+            i = i + 1;
+        }
+        int32 px = ox + cast<int32>(g.px * cast<float64>(cell));
+        int32 py = oy + cast<int32>(g.py * cast<float64>(cell));
+        this.rect(x0: px - 1, y0: py - 1, x1: px + 2, y1: py + 2, r: 80, g: 255, b: 120);
+    }
+    public fn void render(const ref Game g) {
+        int32 vw = this.w;
+        int32 vh = this.h;
+        this.fb = FixedArray.filled(size: cast<isize>(vw * vh * 3), value: 0);
+        int32 horizon = vh / 2;
+        int32 y = 0;
+        while (y < vh) {
+            int32 r = 0; int32 gg = 0; int32 b = 0;
+            if (y < horizon) {
+                float64 t = cast<float64>(y) / cast<float64>(horizon);
+                r = cast<int32>(18.0 + 40.0 * t);
+                gg = cast<int32>(20.0 + 34.0 * t);
+                b = cast<int32>(34.0 + 44.0 * t);
+            } else {
+                float64 t = cast<float64>(y - horizon) / cast<float64>(vh - horizon);
+                r = cast<int32>(96.0 * t + 14.0);
+                gg = cast<int32>(70.0 * t + 10.0);
+                b = cast<int32>(48.0 * t + 8.0);
+            }
+            int32 x = 0;
+            while (x < vw) {
+                isize idx = cast<isize>((y * vw + x) * 3);
+                this.fb[idx] = cast<uint8>(r);
+                this.fb[idx + 1] = cast<uint8>(gg);
+                this.fb[idx + 2] = cast<uint8>(b);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        float64 dirx = cos(x: g.ang);
+        float64 diry = sin(x: g.ang);
+        float64 planex = -diry * 0.66;
+        float64 planey = dirx * 0.66;
+        FixedArray<float64> zbuf = FixedArray.filled(size: cast<isize>(vw), value: 1e9);
+        int32 x = 0;
+        while (x < vw) {
+            float64 cam = 2.0 * cast<float64>(x) / cast<float64>(vw) - 1.0;
+            float64 rdx = dirx + planex * cam;
+            float64 rdy = diry + planey * cam;
+            int32 mx = cast<int32>(g.px);
+            int32 my = cast<int32>(g.py);
+            float64 ddx = 1e30;
+            if (rdx != 0.0) { ddx = abs(x: 1.0 / rdx); }
+            float64 ddy = 1e30;
+            if (rdy != 0.0) { ddy = abs(x: 1.0 / rdy); }
+            int32 stepx = -1;
+            if (rdx > 0.0) { stepx = 1; }
+            int32 stepy = -1;
+            if (rdy > 0.0) { stepy = 1; }
+            float64 sdx = (cast<float64>(mx) + 1.0 - g.px) * ddx;
+            if (rdx < 0.0) { sdx = (g.px - cast<float64>(mx)) * ddx; }
+            float64 sdy = (cast<float64>(my) + 1.0 - g.py) * ddy;
+            if (rdy < 0.0) { sdy = (g.py - cast<float64>(my)) * ddy; }
+            int32 side = 0;
+            uint8 cell = 49;
+            int32 iter = 0;
+            bool hit = false;
+            while (iter < 64 && !hit) {
+                if (sdx < sdy) { sdx = sdx + ddx; mx = mx + stepx; side = 0; }
+                else { sdy = sdy + ddy; my = my + stepy; side = 1; }
+                uint8 c = this.map[my * 16 + mx];
+                if (c != 48) { cell = c; hit = true; }
+                iter = iter + 1;
+            }
+            float64 rawDist = sdy - ddy;
+            if (side == 0) { rawDist = sdx - ddx; }
+            float64 dist = fmax(a: rawDist, b: 0.05);
+            zbuf[cast<isize>(x)] = dist;
+            int32 lineH = cast<int32>(cast<float64>(vh) / dist);
+            int32 y0 = imax(a: horizon - lineH / 2, b: 0);
+            int32 y1 = imin(a: horizon + lineH / 2, b: vh);
+            float64 wallx = g.px + dist * rdx;
+            if (side == 0) { wallx = g.py + dist * rdy; }
+            wallx = wallx - floor(x: wallx);
+            int32 tx = cast<int32>(wallx * 64.0) % 64;
+            isize texBase = cast<isize>(cast<int32>(cell - 49) * 12288);
+            float64 fog = fmax(a: 1.0 / (1.0 + dist * 0.16), b: 0.12);
+            float64 shade = fog;
+            if (side == 1) { shade = fog * 0.72; }
+            float64 step = 64.0 / cast<float64>(lineH);
+            float64 tpos = cast<float64>(y0 - horizon + lineH / 2) * step;
+            int32 yy = y0;
+            while (yy < y1) {
+                int32 ty = cast<int32>(tpos) % 64;
+                tpos = tpos + step;
+                isize si = texBase + cast<isize>((ty * 64 + tx) * 3);
+                isize di = cast<isize>((yy * vw + x) * 3);
+                this.fb[di] = cast<uint8>(cast<float64>(this.tex[si]) * shade);
+                this.fb[di + 1] = cast<uint8>(cast<float64>(this.tex[si + 1]) * shade);
+                this.fb[di + 2] = cast<uint8>(cast<float64>(this.tex[si + 2]) * shade);
+                yy = yy + 1;
+            }
+            x = x + 1;
+        }
+        // enemy sprites, far to near, z-buffered per column
+        float64 invDet = 1.0 / (planex * diry - dirx * planey);
+        InlineArray<int32>#(10) order = [0; 10];
+        int32 nOrder = 0;
+        int32 i = 0;
+        while (i < 10) {
+            if (g.e[i * 5 + 2] > 0.0 || g.e[i * 5 + 4] > 0.0) {
+                order[nOrder] = i;
+                nOrder = nOrder + 1;
+            }
+            i = i + 1;
+        }
+        // stable insertion sort, far to near (same order as Rust sort_by)
+        i = 1;
+        while (i < nOrder) {
+            int32 key = order[i];
+            float64 kdx = g.e[key * 5] - g.px;
+            float64 kdy = g.e[key * 5 + 1] - g.py;
+            float64 kd = kdx * kdx + kdy * kdy;
+            int32 j = i - 1;
+            bool shifting = true;
+            while (j >= 0 && shifting) {
+                int32 oj = order[j];
+                float64 odx = g.e[oj * 5] - g.px;
+                float64 ody = g.e[oj * 5 + 1] - g.py;
+                float64 od = odx * odx + ody * ody;
+                if (od < kd) {
+                    order[j + 1] = order[j];
+                    j = j - 1;
+                } else { shifting = false; }
+            }
+            order[j + 1] = key;
+            i = i + 1;
+        }
+        int32 oi = 0;
+        while (oi < nOrder) {
+            int32 b = order[oi] * 5;
+            float64 rx = g.e[b] - g.px;
+            float64 ry = g.e[b + 1] - g.py;
+            float64 txv = invDet * (diry * rx - dirx * ry);
+            float64 tyv = invDet * (-planey * rx + planex * ry);
+            if (tyv > 0.15) {
+                int32 screenX = cast<int32>((cast<float64>(vw) / 2.0) * (1.0 + txv / tyv));
+                int32 size = cast<int32>(cast<float64>(vh) / tyv);
+                int32 fall = 0;
+                if (g.e[b + 2] <= 0.0) { fall = cast<int32>(20.0 - g.e[b + 4]) * size / 40; }
+                int32 top = horizon - size / 2 + size / 8 + fall;
+                int32 y0 = imax(a: top, b: 0);
+                int32 y1 = imin(a: horizon + size / 2 + size / 8 + fall, b: vh);
+                int32 x0 = imax(a: screenX - size / 2, b: 0);
+                int32 x1 = imin(a: screenX + size / 2, b: vw);
+                float64 fog = fmax(a: 1.0 / (1.0 + tyv * 0.14), b: 0.15);
+                if (g.e[b + 2] <= 0.0) { fog = fog * g.e[b + 4] / 20.0; }
+                int32 xx = x0;
+                while (xx < x1) {
+                    if (tyv < zbuf[cast<isize>(xx)]) {
+                        int32 sx = cast<int32>(cast<float64>(xx - (screenX - size / 2)) * 64.0 / cast<float64>(size));
+                        if (sx >= 0 && sx < 64) {
+                            int32 yy = y0;
+                            while (yy < y1) {
+                                int32 sy = cast<int32>(cast<float64>(yy - top) * 64.0 / cast<float64>(size));
+                                if (sy >= 0 && sy < 64 && this.spriteA[cast<isize>(sy * 64 + sx)] != 0) {
+                                    isize si = cast<isize>((sy * 64 + sx) * 3);
+                                    isize di = cast<isize>((yy * vw + xx) * 3);
+                                    if (g.e[b + 3] > 0.0) {
+                                        this.fb[di] = cast<uint8>(imin(a: cast<int32>(this.sprite[si]) + 150, b: 255));
+                                        this.fb[di + 1] = cast<uint8>(cast<int32>(this.sprite[si + 1]) / 3);
+                                        this.fb[di + 2] = cast<uint8>(cast<int32>(this.sprite[si + 2]) / 3);
+                                    } else {
+                                        this.fb[di] = cast<uint8>(cast<float64>(this.sprite[si]) * fog);
+                                        this.fb[di + 1] = cast<uint8>(cast<float64>(this.sprite[si + 1]) * fog);
+                                        this.fb[di + 2] = cast<uint8>(cast<float64>(this.sprite[si + 2]) * fog);
+                                    }
+                                }
+                                yy = yy + 1;
+                            }
+                        }
+                    }
+                    xx = xx + 1;
+                }
+                if (g.e[b + 2] <= 0.0 && g.e[b + 4] > 0.0) {
+                    int32 fy = horizon + size / 2 + size / 8;
+                    this.rect(x0: screenX - size / 3, y0: fy, x1: screenX + size / 3,
+                              y1: fy + imax(a: size / 24, b: 2), r: 140, g: 16, b: 16);
+                }
+            }
+            oi = oi + 1;
+        }
+        this.drawGun(g: g);
+        this.drawHud(g: g);
+    }
+    public fn void writePpm(const ref string path) {
+        int32 vw = this.w;
+        int32 vh = this.h;
+        string header = "P6\n${vw} ${vh}\n255\n";
+        DynamicArray<uint8> out = DynamicArray.withCapacity(capacity: cast<isize>(vw * vh * 3 + 32));
+        isize i = 0;
+        while (i < header.length()) { out.add(item: header[i]); i = i + 1; }
+        isize n = this.fb.length();
+        i = 0;
+        while (i < n) { out.add(item: this.fb[i]); i = i + 1; }
+        match (writeFile(path: path, bytes: out)) {
+            case Ok(value: v): { }
+            case Err(error: e): { eprintln(s: "write ppm failed"); }
+        };
+    }
+}
+
+fn string argStr(int32 i, const ref string dflt) {
+    string out = copy dflt;
+    match (args().get(at: i)) {
+        case Some(value: v): { out = give v; }
+        case None: { }
+    };
+    return give out;
+}
+fn int32 argInt(int32 i, int32 dflt) {
+    string s = argStr(i: i, dflt: "");
+    if (s.length() == 0) { return dflt; }
+    int32 v = 0;
+    isize k = 0;
+    while (k < s.length()) {
+        uint8 c = s[k];
+        if (c < 48 || c > 57) { return dflt; }
+        v = v * 10 + cast<int32>(c - 48);
+        k = k + 1;
+    }
+    return v;
+}
+fn uint8 main() {
+    string mode = argStr(i: 0, dflt: "bench");
+    if (mode.equals(other: "bench")) {
+        int32 w = argInt(i: 1, dflt: 640);
+        int32 h = argInt(i: 2, dflt: 360);
+        int32 n = argInt(i: 3, dflt: 300);
+        Rend r = Rend.make(w: w, h: h);
+        Game g = Game.make();
+        r.render(g: g);
+        Instant t0 = monotonicNow();
+        int32 i = 0;
+        while (i < n) {
+            g.step();
+            r.render(g: g);
+            i = i + 1;
+        }
+        float64 dt = t0.elapsed().asSecsF();
+        float64 fps = cast<float64>(n) / dt;
+        float64 ms = dt / cast<float64>(n) * 1000.0;
+        int32 score = g.score;
+        int32 health = g.health;
+        int32 ammo = g.ammo;
+        println(s: "kama ${w}x${h} frames=${n} total=${dt:.3}s fps=${fps:.2} ms/frame=${ms:.2} score=${score} health=${health} ammo=${ammo}");
+        return 0;
+    }
+    if (mode.equals(other: "frames")) {
+        string dir = argStr(i: 1, dflt: "frames_kama");
+        int32 n = argInt(i: 2, dflt: 150);
+        int32 w = argInt(i: 3, dflt: 640);
+        int32 h = argInt(i: 4, dflt: 360);
+        match (createDir(path: dir)) {
+            case Ok(value: v): { }
+            case Err(error: e): { }
+        };
+        Rend r = Rend.make(w: w, h: h);
+        Game g = Game.make();
+        int32 i = 0;
+        while (i < n) {
+            g.step();
+            r.render(g: g);
+            r.writePpm(path: "${dir}/frame_${i:04}.ppm");
+            i = i + 1;
+        }
+        int32 score = g.score;
+        println(s: "wrote ${n} frames ${w}x${h} to ${dir} score=${score}");
+        return 0;
+    }
+    if (mode.equals(other: "frame")) {
+        string path = argStr(i: 1, dflt: "frame.ppm");
+        int32 f = argInt(i: 2, dflt: 90);
+        int32 w = argInt(i: 3, dflt: 640);
+        int32 h = argInt(i: 4, dflt: 360);
+        Rend r = Rend.make(w: w, h: h);
+        Game g = Game.make();
+        int32 i = 0;
+        while (i < f) { g.step(); i = i + 1; }
+        r.render(g: g);
+        r.writePpm(path: path);
+        int32 score = g.score;
+        int32 health = g.health;
+        println(s: "wrote ${path} at demo frame ${f} score=${score} health=${health}");
+        return 0;
+    }
+    eprintln(s: "unknown mode ${mode}");
+    return 1;
+}

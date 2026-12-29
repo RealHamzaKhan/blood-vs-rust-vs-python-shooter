@@ -110,3 +110,81 @@ wc -l python/shooter.py rust/src/main.rs blood/main.blood
 - Headless CPU framebuffer only. No window, GPU, or input in the numbers.
 - One machine (a 4-core VM, so absolute fps will differ on a desktop).
   Rust/Blood medians of 3, Python single runs.
+
+## kama follow-up (29 December 2026)
+
+A LinkedIn commenter, Matthew Sanders, creator of kama
+(https://kama-lang.org, no-GC language that transpiles to C), suggested
+testing kama too. Same shooter, single thread, same map/enemies/logic/
+frames. Pure kama, std only, no C FFI. Transpiling to C is kama's normal
+path; the generated C was compiled by the system clang 23.1.8 with
+`kama build main.kama --release` (exact -O level not stated by the tool).
+
+Install: the install script from kama-lang.org was read in full before
+running. It downloads the release tarball from
+github.com/cosmic-canopy/kama, verifies its sha256, and installs into
+~/.kama with no sudo. Checksum ok. Version installed: kama 0.9.1331.
+(tar printed ownership warnings on this VM and the script stopped before
+creating the PATH symlink; the symlink and default-version file were
+finished by hand, exactly as the script would have done.)
+
+Parity: kama frame 256 is byte-identical to the Rust and Blood frame 256
+(same md5). Bench frame 300: score=300 health=76 ammo=53. Full 540-frame
+demo: score=600 health=64 ammo=47. Same as the other three.
+
+Machine state differed from 28 December (everything ran faster), so Rust
+and Blood were re-run interleaved in the same session, 3 runs each,
+medians below. Compare within this session, not against the table above.
+
+| Language | 640x360 fps | 640 ms/frame | 1280x720 fps | 1280 ms/frame | Lines | Build | Binary |
+|---|---|---|---|---|---|---|---|
+| Python 3.12 | 8.66 | 115.53 | not re-run | - | 401 | n/a | n/a |
+| Rust 1.101 | 635.16 | 1.57 | 155.86 | 6.42 | 511 | 4.44s clean (28 Dec) | 545,080 B |
+| Blood 0.0.25 | 548.44 | 1.82 | 136.92 | 7.30 | 789 | 15.8s first, 0.82s cached (28 Dec) | 250,624 B |
+| kama 0.9.1331 | 416.22 | 2.40 | 103.98 | 9.62 | 743 | 3.29s clean | 64,112 B |
+
+In this session kama ran at about 66% of Rust speed and about 76% of
+Blood speed at both resolutions, about 48x Python at 640x360. Its binary
+is by far the smallest: 64 KB, about a quarter of Blood's and an eighth
+of Rust's. Matthew's claim of typically faster than Rust and Blood did
+not hold on this workload; the smaller-binary claim held easily. One
+workload, one machine, single thread: this says nothing about kama's
+threading model or other workloads.
+
+Raw output, 29 December session (interleaved runs):
+
+```text
+kama 640x360 frames=300 total=0.721s fps=416.22 ms/frame=2.40 score=300 health=76 ammo=53
+rust 640x360 frames=300 total=0.473s fps=634.36 ms/frame=1.58 score=300 health=76 ammo=53
+blood 640x360 frames=300 total_ms=547 fps_x100=54844 ms_per_frame_x100=182 score=300 health=76 ammo=53
+kama 640x360 frames=300 total=0.726s fps=413.46 ms/frame=2.42 score=300 health=76 ammo=53
+rust 640x360 frames=300 total=0.468s fps=640.42 ms/frame=1.56 score=300 health=76 ammo=53
+blood 640x360 frames=300 total_ms=546 fps_x100=54945 ms_per_frame_x100=182 score=300 health=76 ammo=53
+kama 640x360 frames=300 total=0.709s fps=422.98 ms/frame=2.36 score=300 health=76 ammo=53
+rust 640x360 frames=300 total=0.472s fps=635.16 ms/frame=1.57 score=300 health=76 ammo=53
+blood 640x360 frames=300 total_ms=547 fps_x100=54844 ms_per_frame_x100=182 score=300 health=76 ammo=53
+kama 1280x720 frames=300 total=2.885s fps=103.98 ms/frame=9.62 score=300 health=76 ammo=53
+rust 1280x720 frames=300 total=1.925s fps=155.86 ms/frame=6.42 score=300 health=76 ammo=53
+blood 1280x720 frames=300 total_ms=2160 fps_x100=13888 ms_per_frame_x100=720 score=300 health=76 ammo=53
+kama 1280x720 frames=300 total=2.873s fps=104.41 ms/frame=9.58 score=300 health=76 ammo=53
+rust 1280x720 frames=300 total=1.920s fps=155.15 ms/frame=6.45 score=300 health=76 ammo=53
+blood 1280x720 frames=300 total_ms=2206 fps_x100=13599 ms_per_frame_x100=735 score=300 health=76 ammo=53
+kama 1280x720 frames=300 total=2.931s fps=102.35 ms/frame=9.77 score=300 health=76 ammo=53
+rust 1280x720 frames=300 total=1.934s fps=155.15 ms/frame=6.45 score=300 health=76 ammo=53
+blood 1280x720 frames=300 total_ms=2191 fps_x100=13692 ms_per_frame_x100=730 score=300 health=76 ammo=53
+python 640x360 frames=300 total=34.660s fps=8.66 ms/frame=115.53 score=300 health=76 ammo=53
+```
+
+Attempts learning kama (honest count): two small probe programs first
+(4 check attempts on probe 1: interpolation holes take only a name,
+math imports are std::math::sin not std::math::scalar::sin, InlineArray
+needs an initializer; 2 attempts on probe 2: match ownership). Full
+port: check attempt 1 failed on `base` being a reserved word, attempt 2
+gave 12 errors (locals may not shadow fields, string hand-offs need
+give/copy), attempt 3 passed, first render byte-identical to Rust.
+One fairness fix after the first benchmark: the map string was being
+rebuilt on every solid() call; it is now a flat byte array built once,
+like Rust's static map. That moved kama from 408.89 to 416.22 fps median.
+
+comparison4.png: demo frame 256, four panels labelled with the
+29 December session 640x360 fps.

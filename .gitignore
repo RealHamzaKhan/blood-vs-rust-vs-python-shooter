@@ -5,3 +5,4 @@ frames_*/
 __pycache__/
 hello/
 install.sh
+.kama-cache/
