@@ -1,0 +1,399 @@
+// Blood Shooter, MIND version. Doom-style raycaster, std only, no packages.
+import std.cli;
+import std.detmath;
+import std.fs_text;
+import std.string;
+import std.string_edit;
+import std.string_f64;
+import std.time;
+const PI: f64 = 3.141592653589793;
+const MAP: String = "1111111111111111100000000000000110001110003300011000100000300001100010022030010110000002200001011003300000000001100300011110000110000001001033011022000100103001102000000010000110001110001110011000100000000001100010033301110110000000000000011111111111111111";
+const START: [f64; 20] = [7.5, 2.5, 12.5, 5.5, 5.5, 8.5, 13.5, 11.5, 3.5, 12.5,
+    10.5, 13.5, 13.5, 2.5, 1.5, 8.5, 8.5, 12.5, 6.5, 14.5];
+const WAY: [f64; 38] = [3.5, 2.5, 3.5, 1.5, 13.5, 1.5, 12.5, 1.5, 12.5, 7.5, 11.5, 7.5, 11.5, 6.5,
+    5.5, 6.5, 5.5, 7.5, 4.5, 7.5, 4.5, 10.5, 3.5, 10.5, 3.5, 11.5, 2.5, 11.5, 2.5, 12.5, 3.5, 12.5,
+    3.5, 14.5, 13.5, 14.5, 2.5, 14.5];
+const LETTERS: String = "0123456789HPAMOSCRE ";
+const GLYPHS: [String; 20] = [
+    "111101101101111", "010010010010111", "111001111100111", "111001111001111", "101101111001001",
+    "111100111001111", "111100111101111", "111001001010010", "111101111101111", "111101111001111",
+    "101101111101101", "111101111100100", "111101111101101", "101111111101101", "111101101101111",
+    "111100111001111", "111100100100111", "111101111110101", "111100111100111", "000000000000000"];
+struct Enemy { x: f64, y: f64, hp: f64, hit: f64, fall: f64 } // hit: flash timer
+struct Game { px: f64, py: f64, ang: f64, bob: f64, en: array<Enemy>, health: i64, ammo: i64,
+    score: i64, frame: i64, flash: i64, hitmark: i64, hurt: i64, wp: i64 }
+struct Pic { at: i64, size: i64, w: i64, h: i64 } // w x h pixels of three bytes
+struct Art { tex: i64, rgb: i64, mask: i64 } // 3 wall textures, the enemy sprite, its mask
+fn turn(want: f64, ang: f64) -> f64 {
+    let d = (want - ang + PI) % (2.0 * PI) - PI;
+    return if d < -PI { d + 2.0 * PI } else { d };
+}
+fn put(at: i64, size: i64, i: i64, r: i64, g: i64, b: i64) {
+    assert((i as u64) <= ((size - 3) as u64));
+    __mind_store_i8(at + i, r); __mind_store_i8(at + i + 1, g); __mind_store_i8(at + i + 2, b);
+}
+fn paint(at: i64, size: i64, i: i64, c: i64) { put(at, size, i, c >> 16, (c >> 8) & 255, c & 255); }
+fn mix(r: i64, g: i64, b: i64) -> i64 { r * 65536 + g * 256 + b }
+fn lit(at: i64, shade: f64) -> i64 { ((__mind_load_i8(at) as f64) * shade) as i64 }
+fn make_textures() -> i64 {
+    let tex = __mind_alloc(36864);
+    for i in 0..4096 {
+        let (x, y) = (i % 64, i / 64);
+        let row = y / 8; let bx = x + row % 2 * 32;
+        let tint = (bx / 32 * 37 + row * 17) % 40;
+        let n = (x * 73 + y * 149) % 26;
+        let brick = mix(150 + tint + n, 56 + tint / 2 + n / 2, 44 + n / 3);
+        paint(tex, 36864, i * 3, if y % 8 == 0 || bx % 32 == 0 { 0x847E76 } else { brick });
+        let grain = (x * 73 + y * 149) % 36;
+        let stone = mix(105 + grain, 108 + grain, 118 + grain);
+        paint(tex, 36864, i * 3 + 12288, if y % 16 == 0 || x % 16 == 0 { 0x46484E } else { stone });
+        let dent = (x * 31 + y * 57) % 18;
+        let rivet = (x % 32 == 3 || x % 32 == 28) && (y % 32 == 3 || y % 32 == 28);
+        let panel = mix(88 + dent, 98 + dent, 112 + dent);
+        let steel = if x % 32 == 0 || y % 32 == 0 { 0x343A42 } else { panel };
+        let hazard = y >= 52 && (x + y) / 8 % 2 == 0;
+        let door = if hazard { 0xDCAA1E } else if rivet { 0xC8CDD7 } else { steel };
+        paint(tex, 36864, i * 3 + 24576, door);
+    }
+    return tex;
+}
+fn within(a: i64, y: i64, b: i64) -> bool { a <= y && y < b }
+fn robot(x: i64, y: i64) -> i64 {
+    let cx = abs((x as f64) - 31.5);
+    if within(15, y, 19) && cx > 3.0 && cx < 8.0 { return 0xFF281E; }
+    if within(21, y, 24) && cx < 7.0 && x % 3 != 0 { return 0xF0E6C8; }
+    if within(32, y, 40) && cx < 5.0 { return 0xFF8C14; }
+    if within(8, y, 26) && cx < 11.0 { return 0x962A2C; }
+    if y < 12 && cx > 9.0 && cx < 16.0 && (y as f64) > cx - 8.0 { return 0xD2C3AA; }
+    let plate = if y / 4 % 2 == 1 { 0x6E2228 } else { 0x80282E };
+    if within(26, y, 48) && cx < ((14 - (y - 26) / 6) as f64) { return plate; }
+    let arm = within(28, y, 46) && cx >= 14.0 && cx < 19.0;
+    return if arm || within(48, y, 63) && cx > 3.0 && cx < 9.0 { 0x4A1E24 } else { 0 };
+}
+fn make_art() -> Art {
+    let rgb = __mind_alloc(12288); let mask = __mind_alloc(4096);
+    for i in 0..4096 {
+        let c = robot(i % 64, i / 64);
+        paint(rgb, 12288, i * 3, c); __mind_store_i8(mask + i, min(c, 1));
+    }
+    return Art { tex: make_textures(), rgb: rgb, mask: mask };
+}
+fn new_game() -> Game {
+    let mut en: array<Enemy> = [];
+    for i in 0..10 { en.push(Enemy { x: START[i * 2], y: START[i * 2 + 1], hp: 2.0, hit: 0.0, fall: 0.0 }); }
+    return Game { px: 2.5, py: 2.5, ang: 0.0, bob: 0.0, en: en, health: 100, ammo: 60,
+        score: 0, frame: 0, flash: 0, hitmark: 0, hurt: 0, wp: 0 };
+}
+fn cell(x: i64, y: i64) -> i64 { string_get_byte(MAP, y * 16 + x) }
+fn solid(x: f64, y: f64) -> bool { cell(x as i64, y as i64) != '0' }
+fn los(g: Game, e: Enemy) -> bool {
+    let steps = ((away(g, e) * 10.0) as i64) + 1;
+    for i in 1..steps {
+        let t = (i as f64) / (steps as f64);
+        if solid(g.px + (e.x - g.px) * t, g.py + (e.y - g.py) * t) { return false; }
+    }
+    return true;
+}
+fn hunt(g: Game, dt: f64) {
+    for i in 0..10 {
+        let mut e: Enemy = g.en[i];
+        e.hit = max(e.hit - 1.0, 0.0);
+        if e.hp <= 0.0 { e.fall = max(e.fall - 1.0, 0.0); continue; }
+        let (dx, dy, d) = (g.px - e.x, g.py - e.y, away(g, e));
+        if d > 1.3 {
+            let (mx, my) = (dx / d * 1.05 * dt, dy / d * 1.05 * dt);
+            if !solid(e.x + mx * 3.0, e.y) { e.x += mx; }
+            if !solid(e.x, e.y + my * 3.0) { e.y += my; }
+        } else if g.frame % 24 == 0 && g.health > 10 { g.health -= 3; g.hurt = 9; }
+    }
+}
+fn away(g: Game, e: Enemy) -> f64 { hypot(e.x - g.px, e.y - g.py) }
+fn aim(g: Game, e: Enemy) -> f64 { atan2(e.y - g.py, e.x - g.px) }
+fn nearest(g: Game, low: f64, high: f64, cone: f64) -> i64 { // in sight, cone: angle from the aim
+    let mut best = -1; let mut bestd = high;
+    for i in 0..10 {
+        let e: Enemy = g.en[i]; let d = away(g, e);
+        let ahead = abs(turn(aim(g, e), g.ang)) < cone;
+        if e.hp > 0.0 && ahead && d > low && d < bestd && los(g, e) { best = i; bestd = d; }
+    }
+    return best;
+}
+fn shoot(g: Game) {
+    let near = nearest(g, 1.2, 10.0, 4.0);
+    if near < 0 { return; }
+    g.ang = aim(g, g.en[near]); g.ammo -= 1; g.flash = 4;
+    let best = nearest(g, -1.0, 1.0e9, 0.40);
+    if best < 0 { return; }
+    let mut e: Enemy = g.en[best];
+    e.hp -= 1.0; e.hit = 7.0; g.hitmark = 6;
+    if e.hp <= 0.0 { g.score += 100; e.fall = 20.0; }
+}
+fn step(g: Game) {
+    let dt = 1.0 / 30.0;
+    let w = g.wp % 19 * 2;
+    let (tx, ty) = (WAY[w] - g.px, WAY[w + 1] - g.py);
+    if hypot(tx, ty) < 0.35 { g.wp += 1; }
+    let da = turn(atan2(ty, tx), g.ang);
+    g.ang += clamp(da, -3.4 * dt, 3.4 * dt);
+    let fwd = if abs(da) < 0.9 { 1.0 } else { 0.35 };
+    let strafe = sin((g.frame as f64) * 0.10) * 0.85;
+    let vx = (cos(g.ang) * fwd * 3.4 - sin(g.ang) * strafe) * dt;
+    let vy = (sin(g.ang) * fwd * 3.4 + cos(g.ang) * strafe) * dt;
+    if !solid(g.px + vx * 3.0, g.py) { g.px += vx; }
+    if !solid(g.px, g.py + vy * 3.0) { g.py += vy; }
+    g.bob += dt * 11.0; g.hurt = max(g.hurt - 1, 0);
+    hunt(g, dt);
+    g.flash = max(g.flash - 1, 0); g.hitmark = max(g.hitmark - 1, 0);
+    if g.frame % 34 == 17 && g.ammo > 0 { shoot(g); }
+    g.frame += 1;
+}
+fn rect(pic: Pic, x0: i64, y0: i64, x1: i64, y1: i64, c: i64) {
+    let (at, size, w) = (pic.at, pic.size, pic.w);
+    let (xa, xb) = (max(x0, 0), min(x1, w));
+    for y in max(y0, 0)..min(y1, pic.h) { for x in xa..xb { paint(at, size, (y * w + x) * 3, c); } }
+}
+fn text(pic: Pic, s: String, x: i64, y: i64, scale: i64, c: i64) {
+    for i in 0..string_len(s) {
+        let mut n = 0;
+        while string_get_byte(LETTERS, n) != string_get_byte(s, i) { n += 1; }
+        let bits: String = GLYPHS[n];
+        for j in 0..15 {
+            let (gx, gy) = (x + (i * 4 + j % 3) * scale, y + j / 3 * scale);
+            if string_get_byte(bits, j) == '1' { rect(pic, gx, gy, gx + scale, gy + scale, c); }
+        }
+    }
+}
+fn draw_gun(g: Game, pic: Pic) {
+    let (w, h) = (pic.w, pic.h);
+    let cx = w / 2 + ((sin(g.bob) * (w as f64) * 0.010) as i64);
+    let boby = (abs(cos(g.bob)) * (h as f64) * 0.020) as i64;
+    let base = h - h / 15 + boby + g.flash * h / 90; // recoil kick while firing
+    let (gw, gh, top) = (w / 4, h / 2, base - h / 2);
+    let (dark, mid, lite) = (0x1A1C22, 0x343842, 0x808A98);
+    rect(pic, cx - gw / 16, top, cx + gw / 16, top + gh * 2 / 5, dark);
+    rect(pic, cx - gw / 16, top, cx - gw / 32, top + gh * 2 / 5, lite);
+    rect(pic, cx - gw / 10, top + gh / 12, cx + gw / 10, top + gh / 6, mid);
+    rect(pic, cx - gw / 10, top + gh / 12, cx + gw / 10, top + gh / 12 + 2, lite);
+    rect(pic, cx - 1, top - gh / 14, cx + 2, top, dark);
+    rect(pic, cx - gw / 9, top - gh / 18, cx - gw / 9 + 3, top + gh / 20, dark);
+    rect(pic, cx + gw / 9 - 3, top - gh / 18, cx + gw / 9, top + gh / 20, dark);
+    rect(pic, cx - gw / 7, top + gh * 2 / 5, cx + gw / 7, top + gh * 3 / 5, 0x282C34);
+    for i in 0..4 {
+        let vy = top + gh * 2 / 5 + 4 + i * gh / 22;
+        rect(pic, cx - gw / 10, vy, cx - gw / 20, vy + 3, 0x0E0F12);
+        rect(pic, cx + gw / 20, vy, cx + gw / 10, vy + 3, 0x0E0F12);
+    }
+    for i in 0..gh * 2 / 5 {
+        let half = gw / 5 + i * gw / (gh * 2); let y = top + gh * 3 / 5 + i;
+        rect(pic, cx - half, y, cx + half, y + 1, mid);
+        rect(pic, cx - half, y, cx - half + 3, y + 1, lite);
+        rect(pic, cx + half - 4, y, cx + half, y + 1, dark);
+        rect(pic, cx - 2, y, cx + 2, y + 1, 0x565E6C);
+    }
+    for i in 0..5 {
+        let (mx, my) = (cx - gw / 6 - i * gw / 40, base - gh / 4 + i * gh / 16);
+        rect(pic, mx, my, mx + gw / 6, my + gh / 14, 0x22242A);
+    }
+    rect(pic, cx + gw / 8, base - gh / 5, cx + gw / 3, base, 0x3A281E);
+    rect(pic, cx + gw / 10, base - gh / 7, cx + gw / 3 + 4, base, 0xC49670);
+    rect(pic, cx - gw / 3 - 4, base - gh / 8, cx - gw / 9, base, 0xBA8E68);
+    if g.flash > 0 { // muzzle flash star at the barrel tip
+        let fy = top - gh / 16; let r = h / 11;
+        for dy in -r..r {
+            let span = (r - abs(dy)) / (if dy / 3 % 2 == 0 { 2 } else { 1 });
+            rect(pic, cx - span, fy + dy, cx + span, fy + dy + 1, 0xFFC440);
+        }
+        rect(pic, cx - r / 3, fy - r / 3, cx + r / 3, fy + r / 3, 0xFFF4C8);
+    }
+}
+fn dot(pic: Pic, x: f64, y: f64, size: i64, c: i64) {
+    let (mx, my) = (6 + ((x * (size as f64)) as i64), 6 + ((y * (size as f64)) as i64));
+    rect(pic, mx - 1, my - 1, mx + 2, my + 2, c);
+}
+fn draw_hud(g: Game, pic: Pic) {
+    let (w, h, s) = (pic.w, pic.h, max(pic.h / 180, 2));
+    if g.hurt > 0 { // red edge flash when an enemy hits you
+        let t = max(h / 60, 3);
+        rect(pic, 0, 0, w, t, 0xB41414); rect(pic, 0, h - t, w, h, 0xB41414);
+        rect(pic, 0, 0, t, h, 0xB41414); rect(pic, w - t, 0, w, h, 0xB41414);
+    }
+    let c = if g.hitmark > 0 { 0xFF3C28 } else { 0xEBEBEB };
+    let (mx, my) = (w / 2, h / 2);
+    rect(pic, mx - 10, my - 1, mx - 3, my + 1, c); rect(pic, mx + 3, my - 1, mx + 10, my + 1, c);
+    rect(pic, mx - 1, my - 10, mx + 1, my - 3, c); rect(pic, mx - 1, my + 3, mx + 1, my + 10, c);
+    rect(pic, 0, h - 12 * s, w, h, 0x101218);
+    text(pic, "HP", 4 * s, h - 10 * s, s, 0x78E678);
+    rect(pic, 14 * s, h - 10 * s, 14 * s + g.health * s / 2, h - 6 * s, 0x3CC850);
+    text(pic, string_push_i64("AMMO ", g.ammo), w / 2 - 22 * s, h - 10 * s, s, 0xF0D278);
+    text(pic, string_push_i64("SCORE ", g.score), w - 42 * s, h - 10 * s, s, 0xF0F0F0);
+    let size = max(h / 90, 3);
+    rect(pic, 4, 4, 8 + 16 * size, 8 + 16 * size, 0x0A0A0E);
+    for i in 0..256 {
+        let (x, y) = (6 + i % 16 * size, 6 + i / 16 * size);
+        if cell(i % 16, i / 16) != '0' { rect(pic, x, y, x + size, y + size, 0x5A606E); }
+    }
+    for e in g.en { if e.hp > 0.0 { dot(pic, e.x, e.y, size, 0xFF3228); } }
+    dot(pic, g.px, g.py, size, 0x50FF78);
+}
+fn draw_background(pic: Pic) {
+    let (at, size, w) = (pic.at, pic.size, pic.w);
+    let half = pic.h / 2;
+    for y in 0..pic.h {
+        let up = (y as f64) / (half as f64);
+        let t = ((y - half) as f64) / ((pic.h - half) as f64);
+        let r = if y < half { 18.0 + 40.0 * up } else { 96.0 * t + 14.0 };
+        let g = if y < half { 20.0 + 34.0 * up } else { 70.0 * t + 10.0 };
+        let b = if y < half { 34.0 + 44.0 * up } else { 48.0 * t + 8.0 };
+        for x in 0..w { put(at, size, (y * w + x) * 3, r as i64, g as i64, b as i64); }
+    }
+}
+fn draw_walls(g: Game, pic: Pic, tex: i64, depth: i64) {
+    let (at, size, w, h) = (pic.at, pic.size, pic.w, pic.h);
+    let half = h / 2;
+    let (dirx, diry) = (cos(g.ang), sin(g.ang));
+    for x in 0..w {
+        let cam = 2.0 * (x as f64) / (w as f64) - 1.0;
+        let (rdx, rdy) = (dirx - diry * 0.66 * cam, diry + dirx * 0.66 * cam);
+        let mut mx = g.px as i64; let mut my = g.py as i64;
+        let ddx = if rdx != 0.0 { abs(1.0 / rdx) } else { 1.0e30 };
+        let ddy = if rdy != 0.0 { abs(1.0 / rdy) } else { 1.0e30 };
+        let (stepx, stepy) = (if rdx > 0.0 { 1 } else { -1 }, if rdy > 0.0 { 1 } else { -1 });
+        let mut sdx = (if rdx < 0.0 { g.px - (mx as f64) } else { (mx as f64) + 1.0 - g.px }) * ddx;
+        let mut sdy = (if rdy < 0.0 { g.py - (my as f64) } else { (my as f64) + 1.0 - g.py }) * ddy;
+        let mut side = 0; let mut c = '0';
+        while c == '0' {
+            if sdx < sdy { sdx += ddx; mx += stepx; side = 0; }
+            else { sdy += ddy; my += stepy; side = 1; }
+            c = cell(mx, my);
+        }
+        let dist = max(if side == 0 { sdx - ddx } else { sdy - ddy }, 0.05);
+        __mind_store_i64(depth + x * 8, __mind_f64_to_bits(dist));
+        let line = ((h as f64) / dist) as i64;
+        let (y0, y1) = (max(half - line / 2, 0), min(half + line / 2, h));
+        let hit = if side == 0 { g.py + dist * rdy } else { g.px + dist * rdx };
+        let column = (((hit - ((hit as i64) as f64)) * 64.0) as i64) % 64;
+        let base = (c - '1') * 12288 + column * 3;
+        let fog = max(1.0 / (1.0 + dist * 0.16), 0.12);
+        let shade = fog * (if side == 1 { 0.72 } else { 1.0 });
+        let step = 64.0 / (line as f64);
+        let mut pos = ((y0 - half + line / 2) as f64) * step;
+        for y in y0..y1 {
+            let i = base + (pos as i64) % 64 * 192;
+            pos += step;
+            assert((i as u64) <= 36861);
+            let s = tex + i;
+            put(at, size, (y * w + x) * 3, lit(s, shade), lit(s + 1, shade), lit(s + 2, shade));
+        }
+    }
+}
+fn draw_enemy(g: Game, pic: Pic, art: Art, depth: i64, e: Enemy) {
+    let (at, len, w, h) = (pic.at, pic.size, pic.w, pic.h);
+    let half = h / 2;
+    let (dirx, diry) = (cos(g.ang), sin(g.ang));
+    let (planex, planey) = (-diry * 0.66, dirx * 0.66);
+    let inv = 1.0 / (planex * diry - dirx * planey);
+    let (rx, ry) = (e.x - g.px, e.y - g.py);
+    let dead = e.hp <= 0.0;
+    let across = inv * (diry * rx - dirx * ry);
+    let far = inv * (-planey * rx + planex * ry);
+    if far <= 0.15 { return; }
+    let mid = (((w as f64) / 2.0) * (1.0 + across / far)) as i64;
+    let size = ((h as f64) / far) as i64;
+    let fall = if dead { ((20.0 - e.fall) as i64) * size / 40 } else { 0 };
+    let top = half - size / 2 + size / 8 + fall;
+    let left = mid - size / 2;
+    let y0 = max(top, 0); let y1 = min(half + size / 2 + size / 8 + fall, h);
+    let fog = max(1.0 / (1.0 + far * 0.14), 0.15) * (if dead { e.fall } else { 20.0 }) / 20.0;
+    let (rgb, mask) = (art.rgb, art.mask);
+    for x in max(left, 0)..min(mid + size / 2, w) {
+        let sx = (((x - left) as f64) * 64.0 / (size as f64)) as i64;
+        let wall = __mind_bits_to_f64(__mind_load_i64(depth + x * 8));
+        if far >= wall || sx < 0 || sx >= 64 { continue; }
+        for y in y0..y1 {
+            let sy = (((y - top) as f64) * 64.0 / (size as f64)) as i64;
+            let i = sy * 64 + sx;
+            if sy < 0 || sy >= 64 || __mind_load_i8(mask + i) == 0 { continue; }
+            let s = rgb + i * 3; let d = (y * w + x) * 3;
+            if e.hit > 0.0 { // hit flash: sprite blown out toward red
+                let red = min(__mind_load_i8(s) + 150, 255);
+                put(at, len, d, red, __mind_load_i8(s + 1) / 3, __mind_load_i8(s + 2) / 3);
+            } else { put(at, len, d, lit(s, fog), lit(s + 1, fog), lit(s + 2, fog)); }
+        }
+    }
+    if dead && e.fall > 0.0 { // blood splat pool at the feet
+        let fy = half + size / 2 + size / 8;
+        rect(pic, mid - size / 3, fy, mid + size / 3, fy + max(size / 24, 2), 0x8C1010);
+    }
+}
+fn draw_enemies(g: Game, pic: Pic, art: Art, depth: i64) {
+    let mut order: array<Enemy> = [];
+    for e in g.en { if e.hp > 0.0 || e.fall > 0.0 { order.push(e); } }
+    for i in 1..order.len() {
+        let e: Enemy = order[i]; let mut j = i;
+        while j > 0 && away(g, order[j - 1]) < away(g, e) { order[j] = order[j - 1]; j -= 1; }
+        order[j] = e;
+    }
+    for e in order { draw_enemy(g, pic, art, depth, e); }
+}
+fn render(g: Game, w: i64, h: i64, art: Art) -> i64 {
+    let pic = Pic { at: __mind_alloc(w * h * 3), size: w * h * 3, w: w, h: h };
+    let depth = __mind_alloc(w * 8);
+    draw_background(pic); draw_walls(g, pic, art.tex, depth);
+    draw_enemies(g, pic, art, depth);
+    draw_gun(g, pic); draw_hud(g, pic);
+    __mind_free(depth); return pic.at;
+}
+fn save(path: String, g: Game, w: i64, h: i64, art: Art) -> bool {
+    let at = render(g, w, h, art);
+    let mut s: String = string_push_str(string_push_i64("P6\n", w), " ");
+    s = string_push_str(string_push_i64(s, h), "\n255\n");
+    for i in 0..w * h * 3 { s = string_push_byte(s, __mind_load_i8(at + i)); }
+    __mind_free(at); let ok = write_text(path, s); __mind_free(string_addr(s)); return ok;
+}
+fn arg(args: Args, i: i64, other: i64) -> i64 { string_parse_i64(args_get(args, i)).unwrap_or(other) }
+fn num(n: i64) -> String { string_from_i64(n) }
+fn bench(g: Game, art: Art, w: i64, h: i64, n: i64) {
+    __mind_free(render(g, w, h, art));
+    let t0 = now_ns();
+    for i in 0..n { step(g); __mind_free(render(g, w, h, art)); }
+    let dt = ((now_ns() - t0) as f64) / 1.0e9;
+    print("mind ", num(w), "x", num(h), " frames=", num(n), " total=");
+    print(string_from_f64_places(dt, 3), "s fps=", string_from_f64_places((n as f64) / dt, 2));
+    print(" ms/frame=", string_from_f64_places(dt / (n as f64) * 1000.0, 2), " score=", num(g.score));
+    print(" health=", num(g.health), " ammo=", num(g.ammo), "\n");
+}
+fn frames(g: Game, art: Art, dir: String, n: i64, w: i64, h: i64) -> i64 {
+    if !make_dirs(dir) { return 1; }
+    for i in 0..n {
+        step(g);
+        let mut name: String = string_push_str(string_slice_from(dir, 0), "/frame_");
+        name = string_push_str(string_push_str(name, string_pad_left(num(i), 4, "0")), ".ppm");
+        if !save(name, g, w, h, art) { return 1; }
+    }
+    print("wrote ", num(n), " frames ", num(w), "x", num(h), " to ", dir, " score=", num(g.score), "\n");
+    return 0;
+}
+fn frame(g: Game, art: Art, out: String, n: i64, w: i64, h: i64) -> i64 {
+    for i in 0..n { step(g); }
+    if !save(out, g, w, h, art) { return 1; }
+    print("wrote ", out, " at demo frame ", num(n), " score=", num(g.score));
+    print(" health=", num(g.health), "\n");
+    return 0;
+}
+fn main() -> i64 {
+    let args: Args = args_from_os();
+    let art: Art = make_art(); let g: Game = new_game();
+    let mode: String = if args_len(args) > 1 { args_get(args, 1) } else { "bench" };
+    if string_eq(mode, "bench") == 1 {
+        bench(g, art, arg(args, 2, 640), arg(args, 3, 360), arg(args, 4, 300));
+        return 0;
+    }
+    if args_len(args) > 2 {
+        let path: String = args_get(args, 2);
+        let (w, h) = (arg(args, 4, 640), arg(args, 5, 360));
+        if string_eq(mode, "frames") == 1 { return frames(g, art, path, arg(args, 3, 150), w, h); }
+        if string_eq(mode, "frame") == 1 { return frame(g, art, path, arg(args, 3, 90), w, h); }
+    }
+    print("modes: bench [w h frames] | frames <dir> [count] [w h] | frame <out.ppm> [f] [w h]\n");
+    return 2;
+}

@@ -1,4 +1,4 @@
-# Blood Shooter: the same FPS game in Python, Rust, Blood, and kama
+# Blood Shooter: the same FPS game in Python, Rust, Blood, kama, and MIND
 
 Blood is a new systems programming language from Anomaly, the team behind
 OpenCode. First public release: 22 December 2026. It claims memory safety
@@ -43,12 +43,18 @@ See [RESULTS.md](RESULTS.md) for exact commands and raw output.
 | Rust 1.101 | 539.00 fps | 130.84 fps | 511 | 4.44s clean | 545,080 B |
 | Blood 0.0.25 | 439.88 fps | 107.71 fps | 789 | 15.8s first v2 build, 0.82s cached | 250,624 B |
 | kama 0.9.1331 | 416.22 fps | 103.98 fps | 743 | 3.29s clean | 64,112 B |
+| MIND 0.10.9 | 7,426.7 fps | 2,414.4 fps | 399 | 0.24s clean | 56,864 B |
 
 The kama row is from a follow-up session on 29 December 2026, when the
 machine ran faster for everyone. In that same session Rust measured
 635.16 / 155.86 fps and Blood 548.44 / 136.92 fps, so kama ran at about
 66% of Rust speed and 76% of Blood speed, with by far the smallest
 binary. Full same-session table and raw output in RESULTS.md.
+
+The MIND row is from a pull request by the MIND team, measured in another
+session on another machine. In that same session Rust measured
+1,316.4 / 332.2 fps. Compare languages within one session, in the MIND
+section of RESULTS.md, or run it on your machine.
 
 Attempts to first working render (honest count, includes the fixes):
 Python 2 (demo drove into a wall, then waypoint route), Rust 1,
@@ -88,7 +94,14 @@ cd kama && kama build main.kama --release -o shooter-bin
 ./shooter-bin bench 640 360 300
 ```
 
-Modes in all four: `bench [w h frames]`, `frame <out.ppm> [f] [w h]`,
+MIND (needs mindc 0.10.9, see [mind/README.md](mind/README.md)):
+
+```sh
+cd mind && mindc build main.mind --release --out shooter-bin
+./shooter-bin bench 640 360 300
+```
+
+Modes in all five: `bench [w h frames]`, `frame <out.ppm> [f] [w h]`,
 `frames <dir> [count] [w h]`. Convert PPM frames to video with ffmpeg.
 
 ## Honest limits
@@ -106,6 +119,9 @@ Modes in all four: `bench [w h frames]`, `frame <out.ppm> [f] [w h]`,
 - Blood needed more lines: no tuples-as-enemies, flat Vec<f64> state,
   explicit type annotations on float literals, static math calls. In return
   its binary is less than half the Rust binary size here.
+- MIND is before 1.0 and still being optimized. There is room for more speed.
+  Its native code uses 128-bit SIMD here. 256-bit SIMD (AVX2) is planned for
+  the next release.
 
 ## Licence
 
